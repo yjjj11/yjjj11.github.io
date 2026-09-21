@@ -1,5 +1,6 @@
 ---
 import BaseHead from '../components/BaseHead.astro';
+import ChatWidget from '../components/ChatWidget.astro';
 import Footer from '../components/Footer.astro';
 import Header from '../components/Header.astro';
 
@@ -9,6 +10,10 @@ interface Props {
 }
 
 const { title, description } = Astro.props;
+
+// 只有服务端构建（BUILD_TARGET=server，即部署到自己的服务器）才输出聊天窗。
+// 静态构建（GitHub Pages）里这段为 false，页面中不会有任何聊天相关代码。
+const showChat = process.env.BUILD_TARGET === 'server';
 ---
 
 <!doctype html>
@@ -25,6 +30,7 @@ const { title, description } = Astro.props;
 			<slot />
 		</main>
 		<Footer />
+		{showChat && <ChatWidget />}
 	</body>
 </html>
 

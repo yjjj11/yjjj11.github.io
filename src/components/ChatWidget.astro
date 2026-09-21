@@ -1,0 +1,833 @@
+---
+// 悬浮 AI 对话窗（终端风格）。
+// 只在 BUILD_TARGET=server 构建时被渲染，静态版（GitHub Pages）完全不会输出这个组件，
+// 因此静态版页面不会发出任何 /api/chat 请求。
+---
+
+<div class="chat-widget" id="chat-widget">
+	<button class="chat-fab" id="chat-fab" type="button" aria-label="打开 AI 对话" title="和 AI 聊聊">
+		<svg
+			class="fab-svg"
+			viewBox="0 0 24 24"
+			width="22"
+			height="22"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.6"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true">
+			<!-- 聊天气泡（右下角带小尾巴） -->
+			<path
+				d="M6 4h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-7l-3.6 3.2a.5.5 0 0 1-.9-.4V16H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"
+			/>
+			<!-- 气泡里的终端提示符 >_ -->
+			<path d="M9.4 8.7 11.6 10.9 9.4 13.1" />
+			<path d="M13 13.1h2.8" />
+		</svg>
+	</button>
+
+	<section class="chat-panel" id="chat-panel" hidden aria-label="AI 对话窗口">
+		<header class="chat-head">
+			<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+			<span class="chat-title">ai-chat v6</span>
+			<div class="chat-acts">
+				<button id="chat-keybtn" type="button" class="key-btn" title="使用你自己的 API Key" aria-label="使用你自己的 API Key">key</button>
+				<button id="chat-expand" type="button" title="放大 / 还原" aria-label="放大">⤢</button>
+				<button id="chat-clear" type="button" title="清空对话" aria-label="清空">清空</button>
+				<button id="chat-close" type="button" title="关闭" aria-label="关闭">✕</button>
+			</div>
+		</header>
+
+		<div class="chat-log" id="chat-log" aria-live="polite">
+			<div class="chat-empty" id="chat-empty">
+				<p>你好，我是站长的 AI 助手。</p>
+				<p class="dim">可以问我项目、技术栈，或者随便聊聊。</p>
+			</div>
+		</div>
+
+		<div class="chat-note" id="chat-note" hidden></div>
+
+		<form class="chat-form" id="chat-form">
+			<textarea
+				id="chat-input"
+				rows="1"
+				placeholder="说点什么…（Enter 发送）"
+				maxlength="2000"></textarea>
+			<button type="submit" id="chat-send" aria-label="发送">↑</button>
+		</form>
+
+		<!-- 密钥面板：盖在聊天窗上，由标题栏的 key 按钮打开 -->
+		<div class="chat-keypanel" id="chat-keypanel" hidden>
+			<div class="kp-head">
+				<span class="kp-title">// 使用你自己的 API Key</span>
+				<button id="chat-keyclose" type="button" aria-label="关闭">✕</button>
+			</div>
+			<p class="kp-desc">
+				免费额度用完时，填上你自己的 DeepSeek Key 就能继续对话。<br />
+				Key 只保存在你自己的浏览器里，服务端不会存储。
+			</p>
+			<div class="kp-saved" id="chat-keysaved" hidden>
+				<span>已保存你自己的 Key</span>
+				<button id="chat-keyremove" type="button">移除</button>
+			</div>
+			<input
+				type="password"
+				id="chat-key"
+				placeholder="sk-..."
+				autocomplete="off"
+				spellcheck="false" />
+			<div class="kp-acts">
+				<button id="chat-keysave" type="button" class="kp-primary">保存并使用</button>
+				<button id="chat-keycancel" type="button">取消</button>
+			</div>
+		</div>
+	</section>
+</div>
+
+<script>
+	const widget = document.getElementById('chat-widget');
+	const fab = document.getElementById('chat-fab');
+	const panel = document.getElementById('chat-panel');
+	const log = document.getElementById('chat-log');
+	const form = document.getElementById('chat-form');
+	const input = document.getElementById('chat-input') as HTMLTextAreaElement;
+	const sendBtn = document.getElementById('chat-send');
+	const note = document.getElementById('chat-note');
+	const empty = document.getElementById('chat-empty');
+
+	const keyPanel = document.getElementById('chat-keypanel');
+	const keyBtn = document.getElementById('chat-keybtn');
+	const keyInput = document.getElementById('chat-key') as HTMLInputElement;
+	const keySaved = document.getElementById('chat-keysaved');
+
+	const HISTORY_KEY = 'zyjs-chat-history';
+	const USER_KEY = 'zyjs-chat-apikey';
+	const MAX_TURNS = 40;
+
+	let history: { role: string; content: string }[] = [];
+	let sending = false;
+
+	/* ---------- 历史记录（存在浏览器本地） ---------- */
+	function loadHistory() {
+		try {
+			const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+			if (Array.isArray(raw)) history = raw;
+		} catch {
+			history = [];
+		}
+		if (history.length) {
+			empty?.setAttribute('hidden', '');
+			history.forEach((m) => addBubble(m.role, m.content));
+		}
+	}
+
+	function saveHistory() {
+		try {
+			localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-MAX_TURNS)));
+		} catch {
+			/* 隐私模式下写入失败，忽略 */
+		}
+	}
+
+	function addBubble(role: string, text: string) {
+		const el = document.createElement('div');
+		el.className = 'chat-msg chat-msg--' + (role === 'user' ? 'user' : 'ai');
+		const p = document.createElement('p');
+		p.textContent = text;
+		el.appendChild(p);
+		log?.appendChild(el);
+		return { el, p };
+	}
+
+	function scrollDown() {
+		if (log) log.scrollTop = log.scrollHeight;
+	}
+
+	function setNote(msg: string, kind: 'info' | 'warn' = 'info') {
+		if (!note) return;
+		note.textContent = msg;
+		note.className = 'chat-note chat-note--' + kind;
+		note.hidden = !msg;
+	}
+
+	/* ---------- 密钥面板 ---------- */
+	function savedKey() {
+		return localStorage.getItem(USER_KEY) || '';
+	}
+
+	function refreshKeyState() {
+		const has = !!savedKey();
+		keyBtn?.classList.toggle('is-set', has);
+		keySaved?.toggleAttribute('hidden', !has);
+	}
+
+	function openKeyPanel() {
+		keyInput.value = '';
+		refreshKeyState();
+		panel?.classList.add('is-keys');
+		keyPanel?.removeAttribute('hidden');
+		setTimeout(() => keyInput?.focus(), 30);
+	}
+
+	function closeKeyPanel() {
+		keyPanel?.setAttribute('hidden', '');
+		panel?.classList.remove('is-keys');
+	}
+
+	/* ---------- 发送 ---------- */
+	async function send(text: string) {
+		if (sending || !text.trim()) return;
+		sending = true;
+		sendBtn?.setAttribute('disabled', '');
+		setNote('');
+		empty?.setAttribute('hidden', '');
+
+		history.push({ role: 'user', content: text });
+		addBubble('user', text);
+		saveHistory();
+		scrollDown();
+
+		const { el: aiEl, p: aiP } = addBubble('assistant', '');
+		aiEl.classList.add('is-streaming');
+
+		try {
+			const res = await fetch('/api/chat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ messages: history, userKey: savedKey() }),
+			});
+
+			if (!res.ok) {
+				const data = await res.json().catch(() => ({}));
+				aiEl.remove();
+				history.pop();
+				saveHistory();
+				setNote(data.error || `请求失败（${res.status}）`, 'warn');
+				if (data.needKey) openKeyPanel();
+				return;
+			}
+
+			const left = res.headers.get('X-Chat-Remaining');
+			if (left !== null) setNote(`今日剩余 ${left} 次免费额度`);
+
+			// 流式读取 SSE
+			const reader = res.body?.getReader();
+			if (!reader) throw new Error('no stream');
+			const decoder = new TextDecoder();
+			let buffer = '';
+			let acc = '';
+
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				buffer += decoder.decode(value, { stream: true });
+				const lines = buffer.split('\n');
+				buffer = lines.pop() || '';
+				for (const line of lines) {
+					const s = line.trim();
+					if (!s.startsWith('data:')) continue;
+					const payload = s.slice(5).trim();
+					if (!payload || payload === '[DONE]') continue;
+					try {
+						const j = JSON.parse(payload);
+						const delta = j.choices?.[0]?.delta?.content;
+						if (typeof delta === 'string' && delta) {
+							acc += delta;
+							aiP.textContent = acc;
+							scrollDown();
+						}
+					} catch {
+						/* 忽略不完整的分片 */
+					}
+				}
+			}
+
+			aiEl.classList.remove('is-streaming');
+			if (acc) {
+				history.push({ role: 'assistant', content: acc });
+				saveHistory();
+			} else {
+				aiEl.remove();
+				setNote('没有收到回复，请重试', 'warn');
+			}
+		} catch {
+			aiEl.remove();
+			history.pop();
+			saveHistory();
+			setNote('网络异常或服务不可用，请稍后再试', 'warn');
+		} finally {
+			sending = false;
+			sendBtn?.removeAttribute('disabled');
+			input.focus();
+		}
+	}
+
+	/* ---------- 交互 ---------- */
+	fab?.addEventListener('click', () => {
+		panel?.removeAttribute('hidden');
+		widget?.classList.add('is-open');
+		input.focus();
+		scrollDown();
+	});
+
+	document.getElementById('chat-close')?.addEventListener('click', () => {
+		closeKeyPanel();
+		panel?.setAttribute('hidden', '');
+		widget?.classList.remove('is-open');
+	});
+
+	document.getElementById('chat-expand')?.addEventListener('click', () => {
+		widget?.classList.toggle('is-expanded');
+		scrollDown();
+	});
+
+	document.getElementById('chat-clear')?.addEventListener('click', () => {
+		history = [];
+		saveHistory();
+		log?.querySelectorAll('.chat-msg').forEach((n) => n.remove());
+		empty?.removeAttribute('hidden');
+		setNote('');
+	});
+
+	// 密钥：按钮打开面板（而不是常驻在输入框上方）
+	keyBtn?.addEventListener('click', openKeyPanel);
+	document.getElementById('chat-keyclose')?.addEventListener('click', closeKeyPanel);
+	document.getElementById('chat-keycancel')?.addEventListener('click', closeKeyPanel);
+
+	document.getElementById('chat-keysave')?.addEventListener('click', () => {
+		const v = keyInput.value.trim();
+		if (!v) {
+			setNote('请先粘贴你的 API Key（sk- 开头）', 'warn');
+			return;
+		}
+		try {
+			localStorage.setItem(USER_KEY, v);
+		} catch {
+			setNote('浏览器不允许保存，可能是隐私模式', 'warn');
+			return;
+		}
+		keyInput.value = '';
+		refreshKeyState();
+		closeKeyPanel();
+		setNote('已保存你自己的 API Key，继续对话不再消耗免费额度');
+	});
+
+	document.getElementById('chat-keyremove')?.addEventListener('click', () => {
+		localStorage.removeItem(USER_KEY);
+		refreshKeyState();
+		closeKeyPanel();
+		setNote('已移除你自己的 API Key，回到免费额度');
+	});
+
+	keyInput?.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			document.getElementById('chat-keysave')?.click();
+		}
+	});
+
+	document.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && keyPanel && !keyPanel.hasAttribute('hidden')) closeKeyPanel();
+	});
+
+	form?.addEventListener('submit', (e) => {
+		e.preventDefault();
+		const text = input.value.trim();
+		if (!text) return;
+		input.value = '';
+		input.style.height = 'auto';
+		send(text);
+	});
+
+	input?.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter' && !e.shiftKey) {
+			e.preventDefault();
+			form?.dispatchEvent(new Event('submit', { cancelable: true }));
+		}
+	});
+
+	// 输入框自动增高
+	input?.addEventListener('input', () => {
+		input.style.height = 'auto';
+		input.style.height = Math.min(input.scrollHeight, 96) + 'px';
+	});
+
+	loadHistory();
+	refreshKeyState();
+</script>
+
+<style>
+	.chat-widget {
+		position: fixed;
+		right: 1.2em;
+		bottom: 1.2em;
+		z-index: 300;
+		font-family: var(--sans);
+	}
+
+	/* —— 悬浮小图标 —— */
+	.chat-fab {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 48px;
+		height: 48px;
+		padding: 0;
+		border-radius: 50%;
+		border: 1px solid var(--accent-border);
+		background: linear-gradient(160deg, var(--bg-elevated), var(--bg-panel));
+		color: var(--accent);
+		cursor: pointer;
+		box-shadow: var(--shadow-md);
+		animation: fab-breathe 3.4s ease-in-out infinite;
+		transition:
+			transform 0.25s var(--ease-out-expo),
+			border-color 0.25s ease;
+	}
+	.chat-fab:hover {
+		transform: translateY(-2px) scale(1.06);
+		border-color: var(--accent);
+	}
+	.chat-fab .fab-svg {
+		display: block;
+		transition: transform 0.25s var(--ease-out-expo);
+	}
+	.chat-fab:hover .fab-svg {
+		transform: translateY(-1px) rotate(-4deg);
+	}
+	/* 右下角的小绿点，像"在线"状态 */
+	.chat-fab::after {
+		content: '';
+		position: absolute;
+		right: 1px;
+		bottom: 1px;
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		background: var(--green);
+		border: 2px solid var(--bg);
+	}
+	@keyframes fab-breathe {
+		0%,
+		100% {
+			box-shadow: var(--shadow-md), 0 0 0 0 rgba(227, 179, 65, 0.32);
+		}
+		55% {
+			box-shadow: var(--shadow-md), 0 0 0 8px rgba(227, 179, 65, 0);
+		}
+	}
+	.is-open .chat-fab {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	/* —— 面板（比上一版小一圈） —— */
+	.chat-panel {
+		position: absolute;
+		right: 0;
+		bottom: 0;
+		display: flex;
+		flex-direction: column;
+		width: min(218px, calc(100vw - 2em));
+		height: min(286px, 42vh);
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-lg);
+		overflow: hidden;
+		animation: chat-in 0.22s var(--ease-out-expo) both;
+	}
+	@keyframes chat-in {
+		from {
+			opacity: 0;
+			transform: translateY(8px) scale(0.98);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+
+	/* 放大态：想看清内容时点 ⤢，这里给足空间 */
+	.is-expanded .chat-panel {
+		position: fixed;
+		right: auto;
+		bottom: auto;
+		left: 50%;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		width: min(820px, calc(100vw - 3em));
+		height: min(84vh, 720px);
+		animation: none;
+	}
+
+	/* —— 标题栏 —— */
+	.chat-head {
+		display: flex;
+		align-items: center;
+		gap: 0.4em;
+		padding: 0.4em 0.45em;
+		background: rgba(255, 255, 255, 0.03);
+		border-bottom: 1px solid var(--border);
+	}
+	.dots {
+		display: inline-flex;
+		gap: 4px;
+		flex-shrink: 0;
+	}
+	.dots i {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--red);
+	}
+	.dots i:nth-child(2) {
+		background: var(--accent);
+	}
+	.dots i:nth-child(3) {
+		background: var(--green);
+	}
+	.chat-title {
+		font-family: var(--mono);
+		font-size: 0.62rem;
+		color: rgb(var(--gray));
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.chat-acts {
+		margin-left: auto;
+		display: flex;
+		gap: 0.15em;
+	}
+	.chat-acts button {
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 5px;
+		color: rgb(var(--gray));
+		font-size: 0.62rem;
+		font-family: var(--mono);
+		line-height: 1;
+		padding: 0.3em 0.32em;
+		cursor: pointer;
+		transition:
+			color 0.15s ease,
+			border-color 0.15s ease;
+	}
+	.chat-acts button:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+	/* 已经保存过自己的 key 时，key 按钮变绿提示 */
+	.chat-acts .key-btn.is-set {
+		color: var(--green);
+		border-color: rgba(63, 185, 80, 0.35);
+	}
+
+	/* —— 消息区 —— */
+	.chat-log {
+		flex: 1;
+		overflow-y: auto;
+		padding: 0.6em 0.5em;
+		display: flex;
+		flex-direction: column;
+		gap: 0.45em;
+		scrollbar-width: thin;
+	}
+	.chat-empty {
+		color: rgb(var(--gray));
+		font-size: 0.76rem;
+		line-height: 1.7;
+		padding: 0.3em 0.2em;
+	}
+	.chat-empty p {
+		margin: 0;
+	}
+	.chat-empty .dim {
+		opacity: 0.7;
+		font-size: 0.94em;
+	}
+	.chat-msg {
+		max-width: 94%;
+		padding: 0.35em 0.5em;
+		border-radius: 9px;
+		font-size: 0.78rem;
+		line-height: 1.6;
+		border: 1px solid;
+		animation: msg-in 0.2s ease both;
+	}
+	@keyframes msg-in {
+		from {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+	.chat-msg p {
+		margin: 0;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.chat-msg--user {
+		align-self: flex-end;
+		color: var(--accent);
+		background: var(--accent-soft);
+		border-color: var(--accent-border);
+		border-bottom-right-radius: 3px;
+	}
+	.chat-msg--ai {
+		align-self: flex-start;
+		color: rgb(var(--gray-dark));
+		background: var(--bg-elevated);
+		border-color: var(--border);
+		border-bottom-left-radius: 3px;
+	}
+	.chat-msg.is-streaming p::after {
+		content: '▊';
+		color: var(--green);
+		margin-left: 2px;
+		animation: blink 1s steps(1) infinite;
+	}
+	@keyframes blink {
+		50% {
+			opacity: 0;
+		}
+	}
+
+	/* —— 提示 —— */
+	.chat-note {
+		margin: 0 0.5em 0.4em;
+		padding: 0.35em 0.5em;
+		border-radius: 7px;
+		font-size: 0.66rem;
+		line-height: 1.5;
+		border: 1px solid;
+	}
+	.chat-note--info {
+		color: var(--green);
+		border-color: rgba(63, 185, 80, 0.28);
+		background: rgba(63, 185, 80, 0.06);
+	}
+	.chat-note--warn {
+		color: var(--accent);
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+	}
+
+	/* —— 输入区 —— */
+	.chat-form {
+		display: flex;
+		align-items: flex-end;
+		gap: 0.35em;
+		padding: 0.45em 0.5em;
+		border-top: 1px solid var(--border);
+		background: rgba(255, 255, 255, 0.02);
+	}
+	.chat-form textarea {
+		flex: 1;
+		min-width: 0;
+		resize: none;
+		max-height: 64px;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 9px;
+		padding: 0.42em 0.5em;
+		color: rgb(var(--gray-dark));
+		font-family: var(--sans);
+		font-size: 0.78rem;
+		line-height: 1.5;
+	}
+	.chat-form textarea:focus {
+		outline: none;
+		border-color: var(--accent-border);
+	}
+	.chat-form button {
+		flex-shrink: 0;
+		width: 30px;
+		height: 30px;
+		border-radius: 9px;
+		border: 1px solid var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent);
+		font-size: 1rem;
+		line-height: 1;
+		cursor: pointer;
+		transition: background 0.15s ease;
+	}
+	.chat-form button:hover:not([disabled]) {
+		background: var(--accent);
+		color: var(--bg);
+	}
+	.chat-form button[disabled] {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	/* —— 密钥面板：盖住整个聊天窗，不挤占输入框上方的空间 —— */
+	.chat-keypanel {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		display: flex;
+		flex-direction: column;
+		gap: 0.7em;
+		padding: 0.9em;
+		background: var(--bg-panel);
+		animation: kp-in 0.18s ease both;
+	}
+	/* display:flex 会盖掉 [hidden]，必须显式写回来 */
+	.chat-keypanel[hidden] {
+		display: none;
+	}
+	@keyframes kp-in {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+	.kp-head {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+	}
+	.kp-title {
+		font-family: var(--mono);
+		font-size: 0.74rem;
+		color: var(--accent);
+	}
+	.kp-head button {
+		margin-left: auto;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		color: rgb(var(--gray));
+		font-size: 0.72rem;
+		line-height: 1;
+		padding: 0.3em 0.4em;
+		cursor: pointer;
+	}
+	.kp-head button:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+	.kp-desc {
+		margin: 0;
+		font-size: 0.74rem;
+		line-height: 1.7;
+		color: rgb(var(--gray));
+	}
+	.kp-saved {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		padding: 0.4em 0.55em;
+		border-radius: 8px;
+		font-size: 0.74rem;
+		color: var(--green);
+		background: rgba(63, 185, 80, 0.06);
+		border: 1px solid rgba(63, 185, 80, 0.28);
+	}
+	.kp-saved[hidden] {
+		display: none;
+	}
+	.kp-saved button {
+		margin-left: auto;
+		background: none;
+		border: 1px solid rgba(63, 185, 80, 0.35);
+		border-radius: 6px;
+		color: var(--green);
+		font-size: 0.7rem;
+		padding: 0.25em 0.5em;
+		cursor: pointer;
+	}
+	.chat-keypanel input {
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.5em 0.65em;
+		color: rgb(var(--gray-dark));
+		font-family: var(--mono);
+		font-size: 0.75rem;
+	}
+	.chat-keypanel input:focus {
+		outline: none;
+		border-color: var(--accent-border);
+	}
+	.kp-acts {
+		display: flex;
+		gap: 0.45em;
+		margin-top: auto;
+	}
+	.kp-acts button {
+		flex: 1;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: none;
+		color: rgb(var(--gray));
+		font-size: 0.75rem;
+		font-family: var(--sans);
+		padding: 0.5em 0;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+	.kp-acts button:hover {
+		color: rgb(var(--gray-dark));
+		border-color: var(--border);
+		background: rgba(255, 255, 255, 0.03);
+	}
+	.kp-acts .kp-primary {
+		color: var(--accent);
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+	}
+	.kp-acts .kp-primary:hover {
+		background: var(--accent);
+		color: var(--bg);
+	}
+
+	@media (max-width: 560px) {
+		.chat-widget {
+			right: 0.9em;
+			bottom: 0.9em;
+		}
+		/* 手机上也不占满屏：贴着右下角，宽度封顶 */
+		.chat-panel {
+			position: fixed;
+			left: auto;
+			right: 0.6em;
+			top: auto;
+			bottom: 0.6em;
+			transform: none;
+			width: min(280px, calc(100vw - 1.2em));
+			height: min(46vh, 340px);
+		}
+		/* 点了放大才占满 */
+		.is-expanded .chat-panel {
+			position: fixed;
+			left: 0.5em;
+			right: 0.5em;
+			top: auto;
+			bottom: 0.5em;
+			transform: none;
+			width: auto;
+			height: 82vh;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.chat-panel,
+		.chat-msg,
+		.chat-keypanel {
+			animation: none;
+		}
+		.chat-fab {
+			animation: none;
+		}
+	}
+</style>
