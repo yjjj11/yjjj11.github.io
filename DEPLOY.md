@@ -82,6 +82,13 @@ WorkingDirectory=/srv/blog
 # 密钥放在 .env 里就够了；也可以在这里覆盖任意配置，改完 systemctl restart blog 即可，不用重新构建
 # Environment=DEEPSEEK_MODEL=deepseek-flash
 # Environment=CHAT_FREE_LIMIT=20
+# 上游超时（毫秒）。两个分开设是有意的：
+#   CONNECT_MS 管「连上了却不吐第一个字」，超了直接报错，前端还没开始画
+#   IDLE_MS    管「吐了一半卡住」，超了由服务端发一条错误帧收尾，
+#              前端把那半截回答留着并标「已停止」，而不是一直转圈
+# 两者都不退还当日额度——上游那边已经开始计费了。
+# Environment=CHAT_UPSTREAM_CONNECT_MS=15000
+# Environment=CHAT_UPSTREAM_IDLE_MS=45000
 Environment=PORT=3000
 Environment=HOST=0.0.0.0
 Environment=NODE_ENV=production
@@ -133,6 +140,18 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 | 改 `.env` 不生效 | 重启服务：`systemctl restart blog` |
 | 想换模型 | `.env` 里改 `DEEPSEEK_MODEL=deepseek-v4-pro`（更强、更贵） |
 | 聊天记录 | 存在访客浏览器 localStorage（key `zyjs-chat-history`），服务端不保存任何对话；换到整页聊天页后仍然沿用同一个 key，旧记录会接上 |
+| 聊天答到一半自己停了，显示"已停止生成" | 上面那条 `CHAT_UPSTREAM_IDLE_MS`（默认 45s）到了：模型吐了一半就不动了。已收到的部分会留在对话里，也进了上下文，可以让它"继续" |
+| 点了停止，额度还是扣了 | 是故意的。服务端是在**调用上游之前**计数的，上游那时已经开始计费。只有"根本没连上上游"那一条路径会退回额度 |
+| 重新生成比别的操作贵 | 同理，会再扣一次当日额度。按钮上写了这句提示，别当成 bug |
+
+### 关于新依赖
+
+`marked`（Markdown 渲染）和 `vue` + `@astrojs/vue`（`/home/` 上那一个站长形象岛）都在
+`dependencies` 里，不是 `devDependencies`——这个项目没有 devDependencies，生产环境将来可能用
+`npm ci --omit=dev`，放错地方会直接构建失败。`npm ci` 一把装齐，没有额外步骤。
+
+代价是明确的：`/home/` 会多出约 29 KB gzip 的 Vue runtime（走 `client:visible`，滚动到可见才水合，
+不进关键路径）。**只有那一个岛用 Vue，聊天页是原生 JS**，边界和理由写在 `AGENTS.md`。
 
 ## 八、这个功能里密钥的安全性
 
