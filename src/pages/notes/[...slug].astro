@@ -1,9 +1,8 @@
 ---
 import { type CollectionEntry, getCollection, render } from 'astro:content';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import FormattedDate from '../../components/FormattedDate.astro';
 import DocNav from '../../components/DocNav.astro';
-import NoteEditor from '../../components/NoteEditor.astro';
+import BodyEditor from '../../components/BodyEditor.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 
 export async function getStaticPaths() {
@@ -21,7 +20,7 @@ type Props = {
 	items?: CollectionEntry<'notes'>[];
 };
 
-// 编辑构建（NOTES_EDIT=1）里这一页被改成按请求渲染，getStaticPaths 会被短路、props 为空。
+// 编辑构建（CONTENT_EDIT=1）里这一页被改成按请求渲染，getStaticPaths 会被短路、props 为空。
 // 所以用「props 有没有 item」自判模式，而不是再读一次环境变量——这样运行时不可能和构建时不同步。
 const propItem = Astro.props.item;
 const LIVE = !propItem;
@@ -33,20 +32,12 @@ const item = propItem ?? items.find((i) => i.id === Astro.params.slug);
 if (!item) return new Response('Not found', { status: 404 });
 
 // 只有编辑构建才从磁盘现读正文。
-// markdown 渲染管线整个放在动态 import 里，静态构建的产物中不会出现 Shiki。
+// 动态 import 是刻意的：静态构建的产物中不会出现 Shiki 和 node:fs。
 let liveBody: string | undefined;
 let liveHtml: string | undefined;
 if (LIVE && item.filePath) {
-	const { renderNoteMarkdown } = await import('../../server/markdown');
-	const { root } = await import('astro:config/server');
-	const { readFile } = await import('node:fs/promises');
-	const { parseFrontmatter } = await import('@astrojs/markdown-remark');
-	const path = (await import('node:path')).default;
-
-	const abs = path.resolve(fileURLToPath(root), item.filePath);
-	const raw = await readFile(abs, 'utf8');
-	liveBody = parseFrontmatter(raw).content.trim();
-	liveHtml = await renderNoteMarkdown(liveBody, pathToFileURL(abs));
+	const { loadLiveBody } = await import('../../server/live-body');
+	({ body: liveBody, html: liveHtml } = await loadLiveBody(item.filePath));
 }
 
 const { Content } = LIVE ? { Content: null } : await render(item);
@@ -90,9 +81,11 @@ const navItems = items.map((i) => ({
 					</div>
 				</div>
 
-				{LIVE && liveBody !== undefined && <NoteEditor id={item.id} body={liveBody} />}
+				{LIVE && liveBody !== undefined && (
+					<BodyEditor collection="notes" id={item.id} body={liveBody} />
+				)}
 
-				<div class="prose markdown" id="note-body-view">
+				<div class="prose markdown note-body" id="body-view">
 					{liveHtml ? <Fragment set:html={liveHtml} /> : <Content />}
 				</div>
 			</article>

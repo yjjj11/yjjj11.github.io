@@ -58,7 +58,9 @@ const showChat = process.env.BUILD_TARGET === 'server';
 						</span>
 					</div>
 				</div>
-				<div class="prose markdown">
+				<!-- 正文编辑器（只在本机编辑构建里由 pages/blog/[...slug].astro 塞进来） -->
+				<slot name="editor" />
+				<div class="prose markdown" id="body-view">
 					<slot />
 				</div>
 				{

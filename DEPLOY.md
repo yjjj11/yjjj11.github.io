@@ -141,13 +141,13 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 - 访客如果填了自己的 key，只会存在**自己的** localStorage 里，请求时随 body 传给服务端用一次，不落库
 - 服务端只透传白名单字段（role / content，单条截断 8000 字符、最多 50 条），防止被当成任意参数的代理滥用
 
-## 九、在线编辑笔记（只在本机用）
+## 九、在线编辑正文（只在本机用）
 
-笔记详情页可以带一个正文编辑器：点「编辑正文」，改完保存，页面刷一下就能看到新的渲染结果，不用重新构建。这个功能**只在本机跑**。
+四个分区（文章 `/blog`、项目 `/projects`、问题解决 `/solutions`、笔记 `/notes`）的详情页都可以带一个正文编辑器：点「编辑正文」，改完保存，页面刷一下就能看到新的渲染结果，不用重新构建。这个功能**只在本机跑**。
 
 ```bash
 cd /root/code/blog
-npm run build:edit                                  # = BUILD_TARGET=server NOTES_EDIT=1 astro build
+npm run build:edit                                  # = BUILD_TARGET=server CONTENT_EDIT=1 astro build
 PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 ```
 
@@ -155,25 +155,33 @@ PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 
 ### 为什么服务器上绝对不能开
 
-`build:edit` 会注入 `POST /api/notes/save`，**这个接口没有任何鉴权**——谁能访问到它，谁就能改写你磁盘上的 `.md` 文件。它靠的是「只监听 127.0.0.1、永不暴露」这一条约束，不是靠密码。
+`build:edit` 会注入 `POST /api/content/save`，**这个接口没有任何鉴权**——谁能访问到它，谁就能改写你磁盘上的 `.md` 文件。它靠的是「只监听 127.0.0.1、永不暴露」这一条约束，不是靠密码。
 
-- 服务器上永远只用 `npm run build:server`（不带 `NOTES_EDIT`），带上了写接口就会跟着上线
-- 本机跑也别用 `HOST=0.0.0.0`，那会让同一个 Wi-Fi 下的其他设备也能改你的笔记
-- `NOTES_EDIT` **不从 `.env` 读**，只能写在命令行上（实测 Astro 不会把 `.env` 灌进构建配置的 `process.env`）。写进 `.env` 不起作用，还容易让人误以为服务器上「只是没开」
+- 服务器上永远只用 `npm run build:server`（不带 `CONTENT_EDIT`），带上了写接口就会跟着上线
+- 本机跑也别用 `HOST=0.0.0.0`，那会让同一个 Wi-Fi 下的其他设备也能改你的内容
+- `CONTENT_EDIT` **不从 `.env` 读**，只能写在命令行上（实测 Astro 不会把 `.env` 灌进构建配置的 `process.env`）。写进 `.env` 不起作用，还容易让人误以为服务器上「只是没开」
+
+> 这个开关以前叫 `NOTES_EDIT`（那时只能编辑笔记）。改名是因为它现在管着四个分区，名字得跟得上；旧名字**已经不再生效**，而唯一的调用处是 `npm run build:edit`，平时不用手敲。
 
 三种构建形态对照：
 
-| 命令 | 笔记页 | `/api/notes/save` | 编辑器按钮 | 聊天窗 |
+| 命令 | 四个分区的详情页 | `/api/content/save` | 编辑器按钮 | 聊天窗 |
 | --- | --- | --- | --- | --- |
 | `npm run build`（Pages） | 预渲染 | 不存在 | 无 | 无 |
 | `npm run build:server`（公网） | 预渲染 | 不存在 | 无 | 有 |
 | `npm run build:edit`（本机） | 按请求渲染 | 存在 | 有 | 有 |
 
+写接口的请求体是 `{ collection, id, body }`：
+
+- `collection` 必须是 `blog` / `projects` / `solutions` / `notes` 之一，**目录路径只从这张白名单推导**，绝不拿请求里的字符串拼路径；不在白名单里直接 400
+- `id` 是 slug 化过的（`TCP 三次握手.md` → `tcp-三次握手`），**且只在所属集合内唯一**——`hello-world` 可能同时是文章和项目的 slug，所以要带上 `collection` 才能定位到唯一一个文件
+- 服务端用内容层反查真实路径，再把结果限定在该集合的目录内：编造的 `id` 在集合里查不到（404），越界路径一律 400
+
 ### 已知限制
 
-- **只能改正文，不能改 frontmatter**（标题 / 描述 / 标签 / 日期）。这些元数据在页面上来自构建期快照，改了也不会立刻生效，所以索性不给改，免得「保存了却没变」
+- **只能改正文，不能改 frontmatter**（标题 / 描述 / 标签 / 日期 / 项目的 difficulty 等）。这些元数据在页面上来自构建期快照，改了也不会立刻生效，所以索性不给改，免得「保存了却没变」
 - **保存不会自动 commit / push**，只写本地 `.md` 文件。要发到公网得自己 `git add` + `git commit` + `git push`
-- **服务端模式下新增笔记不会出现在导航里**，内容层是构建期固化的，得重新构建
+- **服务端模式下新增内容不会出现在导航/列表里**，内容层是构建期固化的，得重新构建
 - 保存前会试渲染一遍正文，渲染管线抛错就拒绝保存、原文件不动。但这**拦不住写错代码块语言**：Shiki 对不认识的语言是降级成纯文本而不是报错，实测 `astro build` 照样成功，只是那段没有高亮
 - 保存时会校验 frontmatter 逐字节不变，改不动它——这是防「写坏一个文件导致整站构建失败」的兜底
 
@@ -181,10 +189,10 @@ PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 
 `src/content/notes/` 曾经**没有被 git 跟踪**（显示为 `?? src/content/notes/`），而 `blog/`、`projects/`、`solutions/` 都是跟踪的——那段时间里误删或写坏笔记找不回来，写这个编辑器时就真的写坏过一次，最后是从会话记录里逐字节还原的。现在这些笔记已经纳入版本管理了。
 
-编辑器本身**只保证写入的原子性，不产生任何备份**：它不会 commit，也不会留副本。真正的后悔药始终是 git：
+编辑器本身**只保证写入的原子性，不产生任何备份**：它不会 commit，也不会留副本。四个分区都是这样——真正的后悔药始终是 git：
 
 ```bash
-git add src/content/notes/ && git commit -m "更新笔记"
+git add src/content/ && git commit -m "更新内容"
 ```
 
 改完发到公网同理，还得自己 `git push`。

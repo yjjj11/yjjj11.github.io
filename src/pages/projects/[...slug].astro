@@ -1,6 +1,7 @@
 ---
 import { type CollectionEntry, getCollection, render } from 'astro:content';
 import DocNav from '../../components/DocNav.astro';
+import BodyEditor from '../../components/BodyEditor.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 
 export async function getStaticPaths() {
@@ -14,13 +15,32 @@ export async function getStaticPaths() {
 }
 
 type Props = {
-	item: CollectionEntry<'projects'>;
-	items: CollectionEntry<'projects'>[];
+	item?: CollectionEntry<'projects'>;
+	items?: CollectionEntry<'projects'>[];
 };
 
-const { item, items } = Astro.props;
+// 编辑构建（CONTENT_EDIT=1）里这一页被改成按请求渲染，getStaticPaths 会被短路、props 为空。
+// 所以用「props 有没有 item」自判模式，而不是再读一次环境变量——这样运行时不可能和构建时不同步。
+const propItem = Astro.props.item;
+const LIVE = !propItem;
+
+const items = (await getCollection('projects')).sort(
+	(a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id),
+);
+const item = propItem ?? items.find((i) => i.id === Astro.params.slug);
+if (!item) return new Response('Not found', { status: 404 });
+
+// 只有编辑构建才从磁盘现读正文。
+// 动态 import 是刻意的：静态构建的产物中不会出现 Shiki 和 node:fs。
+let liveBody: string | undefined;
+let liveHtml: string | undefined;
+if (LIVE && item.filePath) {
+	const { loadLiveBody } = await import('../../server/live-body');
+	({ body: liveBody, html: liveHtml } = await loadLiveBody(item.filePath));
+}
+
 const { title, description, github, category, tech = [], difficulty = 3 } = item.data;
-const { Content } = await render(item);
+const { Content } = LIVE ? { Content: null } : await render(item);
 const navItems = items.map((i) => ({
 	id: i.id,
 	title: i.data.title,
@@ -66,8 +86,12 @@ const navItems = items.map((i) => ({
 					</div>
 					<p class="lead">{description}</p>
 				</div>
-				<div class="prose markdown">
-					<Content />
+				{LIVE && liveBody !== undefined && (
+					<BodyEditor collection="projects" id={item.id} body={liveBody} />
+				)}
+
+				<div class="prose markdown" id="body-view">
+					{liveHtml ? <Fragment set:html={liveHtml} /> : <Content />}
 				</div>
 			</article>
 		</section>

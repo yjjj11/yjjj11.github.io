@@ -815,6 +815,29 @@ td {
 	margin: 1.2em 0 0.45em;
 	font-size: 1.02em;
 }
+
+/* 笔记正文：### 小节一个接一个（三篇里各有 14~23 个），而它原来只比正文大 1.14em，
+   颜色又和正文几乎一样（--black 239,243,248 vs 正文 --gray-dark 226,231,237），
+   扫读时根本抓不住。
+   这里复用引用卡片（> 待补充）那套「金色左条 + 淡金底」的语言，把每个小标题
+   做成一眼可辨的节标题。
+   若嫌 23 个底色黄得太满，把 background 换成
+   linear-gradient(90deg, var(--accent-soft), transparent 55%) 会轻很多。
+
+   `.note-body` 这个类只挂在笔记页的正文容器上（见 pages/notes/[...slug].astro）。
+   别的分区不加：文章全站只有 2 个 ###、项目 0 个、问题解决 11 个，
+   密度远不到「扫读抓不住」的程度，套上金色底反而让那些页面显得花。
+   选择器要写成 .post-body .prose.note-body（0,3,1），才压得住上面
+   .post-body .prose h3（0,2,1）那条基础规则。 */
+.post-body .prose.note-body h3 {
+	position: relative;
+	margin-top: 1.8em;
+	padding: 0.32em 0.75em 0.36em;
+	font-size: 1.2em;
+	background: var(--accent-soft);
+	border-left: 3px solid var(--accent);
+	border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
 .post-body .prose p {
 	margin-bottom: 1.1em;
 	text-wrap: pretty;
@@ -1015,14 +1038,14 @@ td {
 	color: rgb(var(--gray));
 }
 
-/* 笔记正文编辑器（只在 NOTES_EDIT=1 的构建里渲染出来） */
-.note-edit-bar {
+/* 正文编辑器（只在 CONTENT_EDIT=1 的构建里渲染出来，四个分区共用） */
+.body-edit-bar {
 	display: flex;
 	justify-content: flex-end;
 	max-width: 44rem;
 	margin: 0 auto 1.2em;
 }
-#note-edit-panel textarea {
+#body-edit-panel textarea {
 	min-height: 22rem;
 	font-family: var(--mono);
 	font-size: 0.86em;

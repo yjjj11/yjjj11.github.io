@@ -1,20 +1,42 @@
 ---
 import { type CollectionEntry, getCollection, render } from 'astro:content';
+import BodyEditor from '../../components/BodyEditor.astro';
 import BlogPost from '../../layouts/BlogPost.astro';
 
 export async function getStaticPaths() {
 	const posts = await getCollection('blog');
 	return posts.map((post) => ({
 		params: { slug: post.id },
-		props: post,
+		props: { item: post },
 	}));
 }
-type Props = CollectionEntry<'blog'>;
+type Props = { item?: CollectionEntry<'blog'> };
 
-const post = Astro.props;
-const { Content } = await render(post);
+// 编辑构建（CONTENT_EDIT=1）里这一页被改成按请求渲染，getStaticPaths 会被短路、props 为空。
+// 所以用「props 有没有 item」自判模式，而不是再读一次环境变量——这样运行时不可能和构建时不同步。
+const propItem = Astro.props.item;
+const LIVE = !propItem;
+
+const post = propItem ?? (await getCollection('blog')).find((p) => p.id === Astro.params.slug);
+if (!post) return new Response('Not found', { status: 404 });
+
+// 只有编辑构建才从磁盘现读正文。
+// 动态 import 是刻意的：静态构建的产物中不会出现 Shiki 和 node:fs。
+let liveBody: string | undefined;
+let liveHtml: string | undefined;
+if (LIVE && post.filePath) {
+	const { loadLiveBody } = await import('../../server/live-body');
+	({ body: liveBody, html: liveHtml } = await loadLiveBody(post.filePath));
+}
+
+const { Content } = LIVE ? { Content: null } : await render(post);
 ---
 
 <BlogPost {...post.data}>
-	<Content />
+	{
+		LIVE && liveBody !== undefined && (
+			<BodyEditor slot="editor" collection="blog" id={post.id} body={liveBody} />
+		)
+	}
+	{liveHtml ? <Fragment set:html={liveHtml} /> : <Content />}
 </BlogPost>

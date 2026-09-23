@@ -9,7 +9,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "build:server": "BUILD_TARGET=server astro build",
-    "build:edit": "BUILD_TARGET=server NOTES_EDIT=1 astro build",
+    "build:edit": "BUILD_TARGET=server CONTENT_EDIT=1 astro build",
     "start": "node ./dist/server/entry.mjs",
     "preview": "astro preview",
     "astro": "astro"

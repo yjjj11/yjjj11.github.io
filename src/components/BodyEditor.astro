@@ -1,0 +1,152 @@
+---
+// 正文编辑器，四个分区（文章 / 项目 / 问题解决 / 笔记）的详情页共用。
+// 只在 CONTENT_EDIT=1 的构建里会被渲染出来（见 pages/*/[...slug].astro），
+// 静态构建和公网服务器构建都不会出现。
+//
+// 刻意不写 <style> 块：组件里的样式会被打进全站 CSS chunk，即使组件根本不渲染。
+// 这里全部复用 global.css 里已有的 #edit-form / .form-actions / #msg / .chip 皮肤。
+interface Props {
+	collection: string;
+	id: string;
+	body: string;
+}
+
+const { collection, id, body } = Astro.props;
+---
+
+<div class="body-edit-bar">
+	<button type="button" class="chip" id="body-edit-toggle">编辑正文</button>
+</div>
+
+<!-- 正文放在 data 属性里：Astro 会转义引号和 &，所以正文里含 </textarea> 之类的片段也不会截断 HTML -->
+<div
+	id="body-edit-panel"
+	data-collection={collection}
+	data-content-id={id}
+	data-content-body={body}
+	hidden
+>
+	<form id="edit-form">
+		<label for="body-edit-input">正文（Markdown）</label>
+		<textarea id="body-edit-input" rows="24" spellcheck="false"></textarea>
+		<div class="form-actions">
+			<button type="submit" class="btn" id="body-edit-save">保存</button>
+			<button type="button" class="btn btn-ghost" id="body-edit-cancel">取消</button>
+			<span id="msg" role="status"></span>
+		</div>
+	</form>
+</div>
+
+<script is:inline>
+	(function () {
+		function init() {
+			var toggle = document.getElementById('body-edit-toggle');
+			var panel = document.getElementById('body-edit-panel');
+			// 正文容器由各详情页自己提供，统一用 id="body-view"
+			var view = document.getElementById('body-view');
+			if (!toggle || !panel || !view) return;
+
+			var form = document.getElementById('edit-form');
+			var input = document.getElementById('body-edit-input');
+			var msg = document.getElementById('msg');
+			var saveBtn = document.getElementById('body-edit-save');
+			var cancelBtn = document.getElementById('body-edit-cancel');
+
+			var collection = panel.dataset.collection || '';
+			var contentId = panel.dataset.contentId || '';
+			var original = panel.dataset.contentBody || '';
+			input.value = original;
+
+			function setMsg(text, isError) {
+				msg.textContent = text || '';
+				msg.className = isError ? 'error' : 'loading';
+			}
+
+			function isOpen() {
+				return !panel.hasAttribute('hidden');
+			}
+
+			function open() {
+				panel.removeAttribute('hidden');
+				view.setAttribute('hidden', '');
+				toggle.textContent = '取消编辑';
+				input.focus();
+			}
+
+			function close() {
+				panel.setAttribute('hidden', '');
+				view.removeAttribute('hidden');
+				toggle.textContent = '编辑正文';
+				setMsg('');
+			}
+
+			toggle.addEventListener('click', function () {
+				if (isOpen()) close();
+				else open();
+			});
+
+			cancelBtn.addEventListener('click', function () {
+				input.value = original;
+				close();
+			});
+
+			form.addEventListener('submit', function (e) {
+				e.preventDefault();
+				if (input.value === original) {
+					setMsg('没有改动', false);
+					return;
+				}
+				setMsg('保存中…', false);
+				saveBtn.disabled = true;
+
+				fetch('/api/content/save', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ collection: collection, id: contentId, body: input.value }),
+				})
+					.then(function (res) {
+						return res
+							.json()
+							.catch(function () {
+								return {};
+							})
+							.then(function (data) {
+								return { ok: res.ok, status: res.status, data: data };
+							});
+					})
+					.then(function (r) {
+						if (!r.ok) {
+							setMsg(r.data.error || '保存失败（' + r.status + '）', true);
+							saveBtn.disabled = false;
+							return;
+						}
+						original = input.value;
+						setMsg('已保存，正在刷新…', false);
+						location.reload();
+					})
+					.catch(function () {
+						setMsg('网络异常，保存失败', true);
+						saveBtn.disabled = false;
+					});
+			});
+
+			// 有未保存的改动时离开页面，浏览器会拦一下
+			window.addEventListener('beforeunload', function (e) {
+				if (isOpen() && input.value !== original) {
+					e.preventDefault();
+					e.returnValue = '';
+				}
+			});
+		}
+
+		// 这段内联脚本嵌在组件里，而 #body-view 在模板中位于组件之后——
+		// 内联脚本是解析到哪执行到哪，直接跑会查不到 view，上面那句 early return
+		// 会让整个初始化静默失败，表现就是「点『编辑正文』毫无反应」。
+		// 所以必须等 DOM 解析完再初始化。（实测过：不加这层，jsdom 里点击完全无效。）
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', init);
+		} else {
+			init();
+		}
+	})();
+</script>

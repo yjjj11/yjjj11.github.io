@@ -20,7 +20,7 @@ function getProcessor(): Promise<Processor> {
  * 注意：astro.config.mjs 目前没有 markdown 配置块，这里就照搬 Astro 的默认值。
  * 若将来给 Astro 加了 markdown 配置，必须同步改这里，否则两边渲染会分叉。
  */
-export async function renderNoteMarkdown(body: string, fileURL: URL): Promise<string> {
+export async function renderMarkdownBody(body: string, fileURL: URL): Promise<string> {
 	const { code } = await (await getProcessor()).render(body, { fileURL });
 	return code;
 }
