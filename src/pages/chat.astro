@@ -57,8 +57,30 @@ import { SITE_TITLE } from '../consts';
 					<div class="chat-empty" id="chat-empty">
 						<p>你好，我是站长的 AI 助手。</p>
 						<p class="dim">可以问我项目、技术栈，或者随便聊聊。</p>
+						<!-- 预设问题放在 #chat-empty **内部**，这样「有历史时隐藏」
+						     和「清空后恢复」两条既有逻辑不用改一行就自动生效 -->
+						<div class="chat-sugs" id="chat-sugs">
+							<button type="button" class="chat-chip" data-q="SPSC 无锁环形缓冲区为什么要避免伪共享？">
+								SPSC 环形缓冲区与伪共享
+							</button>
+							<button type="button" class="chat-chip" data-q="my-bustub 的缓冲池和 B+ 树是怎么实现的？">
+								my-bustub 的缓冲池和 B+ 树
+							</button>
+							<button type="button" class="chat-chip" data-q="快手数据库实习一面都问了什么？">
+								快手数据库实习一面
+							</button>
+							<button type="button" class="chat-chip" data-q="Termux 里的代理为什么会全部失效？">
+								Termux 代理失效排查
+							</button>
+						</div>
 					</div>
 				</div>
+
+				<!-- 屏幕阅读器专用播报区。刻意放在 #chat-log 外面：
+				     那个容器是 aria-live="polite"，而助手正文每帧都在被替换，
+				     继承进去会让屏幕阅读器把每个 token 都念一遍。
+				     这里只播报**状态转换**，内部正文自己标 aria-live="off"。 -->
+				<div class="sr-only" id="chat-status" role="status" aria-live="polite"></div>
 
 				<div class="chat-note" id="chat-note" hidden />
 
@@ -101,6 +123,20 @@ import { SITE_TITLE } from '../consts';
 			</section>
 
 			<!--
+				marked 的入口。这一个必须是**打包版**脚本——内联脚本吃不到打包器，
+				没法 import。它只干一件事：把库挂到 window 上。
+				真正的渲染逻辑全在下面那个内联脚本里，理由见那段注释（jsdom）。
+			-->
+			<script>
+				import { marked } from 'marked';
+				window.__marked = marked;
+				// module 脚本是 defer 的，实际执行在内联脚本**之后**，
+				// 所以内联那边必须能容忍「库还没到」（先按纯文本显示），
+				// 这里到了再发个信号，让它把已经渲染过的消息补渲染一遍。
+				window.dispatchEvent(new Event('zyj:md-ready'));
+			</script>
+
+			<!--
 				脚本用 is:inline，和 BodyEditor / NewContent 保持一致：
 				内联脚本 jsdom 会真的执行，/tmp/jstest 那套「真跑真点」的验证能用在聊天页上
 				（非 inline 的 <script> 会被提升 + 打包成外链，jsdom 不执行它）。
@@ -130,6 +166,18 @@ import { SITE_TITLE } from '../consts';
 					var sending = false;
 
 					/* ---------- 历史记录（存在浏览器本地） ---------- */
+					// 服务端在 messages.length > 50 时直接 400。所以 payload、读取、写入
+					// 三处必须走**同一个**出口——以前它们各裁各的（写入裁 -MAX_TURNS、
+					// 内存里一条不裁），于是攒够 26 轮之后每次请求都超限、每次都 400，
+					// 而错误分支只 pop 一条，下一轮照样超，只能点「清空」才救得回来。
+					function windowed() {
+						var w = history.slice(-MAX_TURNS);
+						// 首条必须是 user：截断点很可能落在一对问答中间，
+						// 让模型收到一段不知从何而来的回答，它会顺着往下接错话。
+						while (w.length && w[0].role !== 'user') w.shift();
+						return w;
+					}
+
 					function loadHistory() {
 						try {
 							var raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -137,25 +185,55 @@ import { SITE_TITLE } from '../consts';
 						} catch (e) {
 							history = [];
 						}
+						history = windowed();
 						if (history.length) {
 							empty.setAttribute('hidden', '');
 							history.forEach(function (m) {
 								addBubble(m.role, m.content);
 							});
+							// 刷新后最后一条回答也该有「复制 / 重新生成」
+							updateActions();
 						}
 					}
 
 					function saveHistory() {
 						try {
-							localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-MAX_TURNS)));
+							localStorage.setItem(HISTORY_KEY, JSON.stringify(windowed()));
 						} catch (e) {
 							/* 隐私模式下写入失败，忽略 */
+						}
+					}
+
+					// 发送时输入框就已经清空了，失败后不该让用户重打一遍。
+					// 只在输入框还空着时回填，免得盖掉他已经开始写的下一句。
+					function restoreInput(text) {
+						if (text && !input.value) {
+							input.value = text;
+							input.style.height = Math.min(input.scrollHeight, 140) + 'px';
 						}
 					}
 
 					function addBubble(role, text) {
 						var el = document.createElement('div');
 						el.className = 'chat-msg chat-msg--' + (role === 'user' ? 'user' : 'ai');
+
+						if (role !== 'user') {
+							// 助手不再是气泡，而是全宽的正文列——代码块、表格、列表
+							// 挤在 78% 宽的圆角气泡里根本没法看。
+							// 正文单独一层 .chat-md：流式重绘只替换它的子节点，
+							// 外层的动画状态、操作栏都不受影响。
+							var md = document.createElement('div');
+							md.className = 'chat-md';
+							// 它流式期间每一帧都在被整体替换。跟着外面的 aria-live=polite 走，
+							// 屏幕阅读器会把每个 token 都念一遍——状态变化另外播报。
+							md.setAttribute('aria-live', 'off');
+							el.appendChild(md);
+							log.appendChild(el);
+							el.__src = text || '';
+							if (text) renderInto(el, text, true);
+							return { el: el, p: md };
+						}
+
 						var p = document.createElement('p');
 						p.textContent = text;
 						el.appendChild(p);
@@ -163,9 +241,378 @@ import { SITE_TITLE } from '../consts';
 						return { el: el, p: p };
 					}
 
-					function scrollDown() {
+					// 贴底才跟随：用户往上翻着读的时候，不能被每个 chunk 拽回底部。
+					function scrollDown(force) {
+						if (!force && log.scrollHeight - log.scrollTop - log.clientHeight > 80) return;
 						log.scrollTop = log.scrollHeight;
 					}
+
+					/* ---------- Markdown 渲染 ----------
+					   助手回复是 markdown，要经 innerHTML 才能显示——这是整个页面
+					   唯一一处「把模型说的话当代码执行」的地方，所以按最坏情况设防。
+					   三道防线互相独立，任何一道单独成立都够用：
+
+					   1) 源头：覆盖 marked 的 html renderer，原始 HTML 一律转义成文字。
+					      实测 marked 18 是**原样透传**的，<img src=x onerror=…> 和
+					      <script> 都能活着出现在它的输出里。
+					   2) 解析：先塞进 <template>。它的 content 是惰性的——script 不执行、
+					      img 不加载——所以「解析」这一步本身零风险。
+					   3) 消毒：在 fragment 上做白名单遍历，属性几乎全剥，
+					      只留自己校验过的那几个，做完才挂进真实文档。
+
+					   历史记录走**同一条**管线：localStorage 是用户可以随手改的，
+					   不能因为它「来自本地」就少消毒一次。
+					*/
+
+					// 白名单外的标签分两类处理：能执行/能外联的整棵删掉；
+					// 其余（div/span/section…）只拆掉标签本身、保留文字，别把内容吃掉。
+					var DROP_TAGS = {
+						SCRIPT: 1, STYLE: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, FORM: 1,
+						INPUT: 1, BUTTON: 1, SELECT: 1, TEXTAREA: 1, OPTION: 1, LABEL: 1,
+						SVG: 1, MATH: 1, LINK: 1, META: 1, BASE: 1, TEMPLATE: 1, FRAME: 1,
+						VIDEO: 1, AUDIO: 1, SOURCE: 1, TRACK: 1, CANVAS: 1, NOSCRIPT: 1,
+					};
+					var OK_TAGS = {
+						P: 1, BR: 1, HR: 1, STRONG: 1, EM: 1, DEL: 1, CODE: 1, PRE: 1,
+						BLOCKQUOTE: 1, UL: 1, OL: 1, LI: 1, A: 1,
+						H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
+						TABLE: 1, THEAD: 1, TBODY: 1, TR: 1, TH: 1, TD: 1,
+					};
+
+					function hasMarked() {
+						return !!(window.__marked && typeof window.__marked.parse === 'function');
+					}
+
+					function escapeHtml(s) {
+						return String(s)
+							.replace(/&/g, '&amp;')
+							.replace(/</g, '&lt;')
+							.replace(/>/g, '&gt;')
+							.replace(/"/g, '&quot;');
+					}
+
+					// 语言名是**全流程唯一一处「模型写的东西会进属性」**的地方
+					// （marked 产出 <code class="language-js">，我们要搬到 <pre data-language>）。
+					// 只要进过一次属性就可能逃逸，所以自己转义 + 白名单，不认识的一律 text。
+					function safeLang(v) {
+						return /^[a-z0-9+#._-]{1,20}$/i.test(v) ? v : 'text';
+					}
+
+					// 链接白名单。**先剥控制字符再匹配**——`jav\tascript:` 能骗过朴素的正则，
+					// 而浏览器解析 href 时又会把制表符吃掉，两边一凑正好凑成 javascript:。
+					// `\/(?!\/)` 是为了挡 //evil.com 这种协议相对地址。
+					function safeHref(raw) {
+						var v = String(raw).replace(/[\u0000-\u0020\u007f-\u009f]/g, '').trim();
+						return /^(https?:\/\/|mailto:|\/(?!\/)|#)/i.test(v) ? v : null;
+					}
+
+					function unwrap(el) {
+						var parent = el.parentNode;
+						if (!parent) return;
+						while (el.firstChild) parent.insertBefore(el.firstChild, el);
+						parent.removeChild(el);
+					}
+
+					// 属性几乎全剥：只留 <a href>、<ol start>，外加我们自己产出的
+					// <pre data-language>。on* 事件属性、style、src、formaction 全在这里死掉。
+					function scrubAttrs(el) {
+						var tag = el.tagName;
+						var names = [];
+						for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
+						for (var k = 0; k < names.length; k++) {
+							var name = names[k].toLowerCase();
+							var val = el.getAttribute(names[k]);
+							if (tag === 'A' && name === 'href') continue; // 单独校验，见 scrubLink
+							if (tag === 'OL' && name === 'start' && /^\d{1,4}$/.test(val)) continue;
+							if (tag === 'PRE' && name === 'data-language') continue; // 已过 safeLang
+							if ((tag === 'TD' || tag === 'TH') && (name === 'colspan' || name === 'rowspan') && /^\d{1,2}$/.test(val)) continue;
+							el.removeAttribute(names[k]);
+						}
+					}
+
+					// 校验没过的 <a> 不留空壳（href 被剥掉、样式照旧，看起来能点其实不能），
+					// 直接拆掉标签、把里面的文字留下。
+					function scrubLink(a) {
+						var href = a.getAttribute('href');
+						var safe = href === null ? null : safeHref(href);
+						if (!safe) {
+							unwrap(a);
+							return false;
+						}
+						a.setAttribute('href', safe);
+						if (/^https?:\/\//i.test(safe)) {
+							a.setAttribute('target', '_blank');
+							a.setAttribute('rel', 'noopener noreferrer nofollow');
+						}
+						return true;
+					}
+
+					// 图片不渲染：既是追踪像素，src 又可能是 javascript:。
+					// 但整个删掉会连带丢掉 alt，所以降级成链接或一行文字。
+					function imageFallback(img) {
+						var alt = img.getAttribute('alt') || '';
+						var src = img.getAttribute('src');
+						var safe = src === null ? null : safeHref(src);
+						if (safe && /^https?:\/\//i.test(safe)) {
+							var a = document.createElement('a');
+							a.setAttribute('href', safe);
+							a.setAttribute('target', '_blank');
+							a.setAttribute('rel', 'noopener noreferrer nofollow');
+							a.textContent = alt || safe;
+							return a;
+						}
+						return document.createTextNode(alt ? '[图片：' + alt + ']' : '[图片]');
+					}
+
+					function decoratePre(pre) {
+						var code = pre.querySelector('code');
+						var lang = '';
+						if (code) {
+							var m = /(?:^|\s)language-([^\s]+)/.exec(code.className || '');
+							if (m) lang = m[1];
+						}
+						pre.setAttribute('data-language', safeLang(lang));
+					}
+
+					function addCopyBtn(pre) {
+						var btn = document.createElement('button');
+						btn.type = 'button';
+						btn.className = 'chat-copy-code';
+						btn.setAttribute('data-copy-code', '');
+						btn.setAttribute('aria-label', '复制代码');
+						btn.textContent = '复制';
+						pre.appendChild(btn);
+					}
+
+					function sanitize(parent) {
+						var node = parent.firstChild;
+						while (node) {
+							// 先记下 Next：解包会把当前节点从树上摘掉，之后就找不到它了
+							var nextNode = node.nextSibling;
+							if (node.nodeType === 1) {
+								var tag = node.tagName;
+								if (tag === 'IMG') {
+									parent.replaceChild(imageFallback(node), node);
+								} else if (DROP_TAGS[tag]) {
+									parent.removeChild(node);
+								} else if (!OK_TAGS[tag]) {
+									// 白名单外的普通标签：子树先消毒，再拆掉自己、留下文字
+									sanitize(node);
+									unwrap(node);
+								} else {
+									if (tag === 'PRE') decoratePre(node);
+									scrubAttrs(node);
+									// 子树先消毒干净，再决定 <a> 的壳留不留——
+									// 顺序反了的话，解包出来的子节点就没消毒，等于开了个后门
+									sanitize(node);
+									if (tag === 'A' && !scrubLink(node)) {
+										node = nextNode;
+										continue;
+									}
+									if (tag === 'PRE') {
+										node.className = 'astro-code'; // 白拿详情页那套终端窗格皮肤
+										addCopyBtn(node);
+									}
+								}
+							} else if (node.nodeType !== 3) {
+								parent.removeChild(node); // 注释、CDATA 之类
+							}
+							node = nextNode;
+						}
+					}
+
+					function toSafeFragment(html) {
+						var tpl = document.createElement('template');
+						tpl.innerHTML = html; // 惰性：这里的 script 不会执行、img 不会加载
+						sanitize(tpl.content);
+						return tpl.content;
+					}
+
+					var markedReady = false;
+					function configureMarked() {
+						if (markedReady || !hasMarked()) return;
+						markedReady = true;
+						window.__marked.use({
+							renderer: {
+								// 第 1 道防线。只覆盖 html 这一个（签名最稳，18.0.14 是
+								// html({ text })，见 lib/marked.d.ts）。
+								// 刻意**不**覆盖 link/image/code——它们的签名跟版本强耦合，
+								// 而且 URL 校验、代码块改造在第 3 道防线里做更集中。
+								html: function (token) {
+									return '<p>' + escapeHtml(token.text) + '</p>';
+								},
+							},
+						});
+					}
+
+					// 未闭合围栏的判定必须**逐行看行首**：用全局正则去数 ``` 会被行内的
+					// 反引号（`a` 和 `b` 这种）骗到，判定直接反过来。
+					function openFence(src) {
+						var lines = src.split('\n');
+						var ch = '';
+						var len = 0;
+						for (var i = 0; i < lines.length; i++) {
+							var m = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
+							if (!m) continue;
+							var c = m[1].charAt(0);
+							if (!ch) {
+								ch = c;
+								len = m[1].length;
+							} else if (c === ch && m[1].length >= len) {
+								ch = '';
+								len = 0;
+							}
+						}
+						return !!ch;
+					}
+
+					// 只扫**最后一行**：把还没闭合的行内标记切开，前半段照常渲染、
+					// 后半段当纯文本。不切的话，`**` 敲到一半再补上时整段会重排一次，
+					// 看上去就是「一直在闪」。半截的链接和表格不管，它们自己会好。
+					var INLINE_MARKS = ['**', '__', '~~', '`', '['];
+					function splitPartialInline(s) {
+						var cut = s.length;
+						for (var i = 0; i < INLINE_MARKS.length; i++) {
+							var mk = INLINE_MARKS[i];
+							var count = 0;
+							var at = s.indexOf(mk);
+							var lastAt = -1;
+							while (at >= 0) {
+								count++;
+								lastAt = at;
+								at = s.indexOf(mk, at + mk.length);
+							}
+							if (count % 2 === 1 && lastAt < cut) cut = lastAt;
+						}
+						if (cut >= s.length) return null;
+						return { head: s.slice(0, cut), tail: s.slice(cut) };
+					}
+
+					function mdToHtml(src, final) {
+						configureMarked();
+						var s = src;
+						var tail = '';
+						if (!final) {
+							if (openFence(s)) {
+								// 流到一半的 ``` 会把后面所有内容都吞进代码块，看起来像渲染炸了。
+								// 补一个闭合围栏——只补在**影子文本**上，acc 本身一个字不动。
+								s = s + '\n```\n';
+							} else {
+								var nl = s.lastIndexOf('\n');
+								var sp = splitPartialInline(s.slice(nl + 1));
+								if (sp) {
+									s = s.slice(0, nl + 1) + sp.head;
+									tail = sp.tail;
+								}
+							}
+						}
+						// breaks: 单个换行就断行——模型写的列表常常只用单换行分隔，
+						// 不开这个的话它们会被并成一大段。
+						var html = window.__marked.parse(s, { gfm: true, breaks: true });
+						var frag = toSafeFragment(html);
+						if (tail) frag.appendChild(document.createTextNode(tail));
+						return frag;
+					}
+
+					// 只替换「变了的那一段」：求新旧顶层块的公共前缀，从第一个不同的块开始换。
+					// 每帧全量重建的代价不只是性能——已写完的段落会重播 msg-in 动画、
+					// 滚动位置会跳、用户正在选中的文字会被打断、<ol> 的编号还会重新从 1 开始。
+					function patchBlocks(host, frag) {
+						var next = [];
+						while (frag.firstChild) {
+							var n = frag.removeChild(frag.firstChild);
+							if (n.nodeType === 1) next.push(n);
+						}
+						var cur = [];
+						for (var i = 0; i < host.children.length; i++) cur.push(host.children[i]);
+
+						var keep = 0;
+						while (keep < cur.length && keep < next.length && cur[keep].outerHTML === next[keep].outerHTML) keep++;
+
+						for (var k = cur.length - 1; k >= keep; k--) cur[k].remove();
+						for (var m = keep; m < next.length; m++) host.appendChild(next[m]);
+					}
+
+					function renderInto(el, src, final) {
+						el.__src = src;
+						var host = el.querySelector('.chat-md');
+						if (!host) return;
+						if (!hasMarked()) {
+							// 库还没到（module 脚本是 defer 的，一定晚于内联脚本）就先按纯文本
+							// 显示，等 zyj:md-ready 到了再补渲染。总比空白强。
+							host.textContent = src;
+							return;
+						}
+						var frag = mdToHtml(src, final);
+						if (!frag) {
+							host.textContent = src;
+							return;
+						}
+						patchBlocks(host, frag);
+					}
+
+					// 库里到得晚，这之前渲染过的消息都还是纯文本，收到信号补一遍。
+					window.addEventListener('zyj:md-ready', function () {
+						var msgs = log.querySelectorAll('.chat-msg--ai');
+						for (var i = 0; i < msgs.length; i++) {
+							if (typeof msgs[i].__src === 'string') renderInto(msgs[i], msgs[i].__src, true);
+						}
+					});
+
+					/* ---------- 重绘节流 ----------
+					   一段回答能来几百个 chunk，每个都重解析 + 重排的话手机上直接卡成
+					   幻灯片，局部重建也救不回来。合并到一帧画一次。 */
+					var raf = window.requestAnimationFrame
+						? function (fn) { return window.requestAnimationFrame(fn); }
+						: function (fn) { return setTimeout(fn, 16); };
+					var caf = window.cancelAnimationFrame
+						? function (id) { return window.cancelAnimationFrame(id); }
+						: function (id) { return clearTimeout(id); };
+
+					var renderTimer = 0;
+					var pendingMsg = null;
+					var pendingSrc = '';
+
+					function hasSelection() {
+						var sel = window.getSelection && window.getSelection();
+						if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+						// 只在意「选中的是不是消息里的文字」——在别处选东西不该拖住渲染
+						return log.contains(sel.getRangeAt(0).commonAncestorContainer);
+					}
+
+					function flushRender() {
+						if (!pendingMsg) return;
+						// 后台标签页画了也看不见；用户正在选中文字时换 DOM 会把选区打断。
+						// 两个都不在这里循环重试——条件消失后由下面的事件补一帧。
+						if (document.hidden || hasSelection()) return;
+						var el = pendingMsg;
+						var src = pendingSrc;
+						pendingMsg = null;
+						renderInto(el, src, false);
+						scrollDown();
+					}
+
+					function scheduleRender(el, src) {
+						pendingMsg = el;
+						pendingSrc = src;
+						if (renderTimer) return;
+						renderTimer = raf(function () {
+							renderTimer = 0;
+							flushRender();
+						});
+					}
+
+					function cancelRender() {
+						if (renderTimer) {
+							caf(renderTimer);
+							renderTimer = 0;
+						}
+						pendingMsg = null;
+						pendingSrc = '';
+					}
+
+					document.addEventListener('visibilitychange', flushRender);
+					document.addEventListener('selectionchange', flushRender);
 
 					function setNote(msg, kind) {
 						note.textContent = msg;
@@ -202,29 +649,269 @@ import { SITE_TITLE } from '../consts';
 						keyPanel.setAttribute('hidden', '');
 					}
 
+					/* ---------- 思考中 / 屏幕阅读器播报 ---------- */
+					var statusEl = document.getElementById('chat-status');
+					var announceSeq = 0;
+
+					// 播报。屏幕阅读器只在**文本真的变了**的时候才念，
+					// 连着两次「已复制」同一串字符第二次是哑的。所以隔次加一个
+					// 零宽空格打破比较，用户听不出差别，读屏软件会重念。
+					function announce(msg) {
+						if (!statusEl) return;
+						announceSeq++;
+						statusEl.textContent = msg + (announceSeq % 2 ? '' : '\u200b');
+					}
+
+					var THINK_VERBS = [
+						'正在检索博客内容…',
+						'正在翻阅项目记录…',
+						'正在 grep 历史对话…',
+						'正在梳理思路…',
+						'正在编译回答…',
+						'正在连接模型服务…',
+					];
+					var THINK_SLOW = '模型还在思考，稍等一下…';
+					var thinkTimer = null;
+					var thinkBox = null;
+					var thinkStart = 0;
+
+					// 首字之前的等待状态。只在还没吐出任何内容时出现，
+					// 第一个 delta 一到就撤掉（见 send 里那行 stopThink）。
+					function startThink(el) {
+						stopThink();
+						thinkStart = Date.now();
+						thinkBox = document.createElement('div');
+						thinkBox.className = 'chat-think';
+						// 这一行每 100ms 变一次，让它进读屏队列就是灾难。
+						// 等待这件事由 #chat-status 播报一次就够。
+						thinkBox.setAttribute('aria-hidden', 'true');
+
+						// 盲文点阵 spinner：十个帧全写在同一个 span 里，
+						// 靠 CSS steps() 横向平移逐个露出来——不跑 JS 动画。
+						var spin = document.createElement('span');
+						spin.className = 'chat-spin';
+						var strip = document.createElement('span');
+						strip.textContent = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+						spin.appendChild(strip);
+
+						var verb = document.createElement('span');
+						verb.className = 'chat-verb';
+						var secs = document.createElement('span');
+						secs.className = 'chat-secs';
+
+						thinkBox.appendChild(spin);
+						thinkBox.appendChild(verb);
+						thinkBox.appendChild(secs);
+						el.appendChild(thinkBox);
+
+						// 动词轮换和秒表共用**一个** 100ms 定时器——
+						// 两个独立定时器只是多一处要记得清的地方。
+						var paint = function () {
+							var ms = Date.now() - thinkStart;
+							verb.textContent =
+								ms > 8000 ? THINK_SLOW : THINK_VERBS[Math.floor(ms / 1800) % THINK_VERBS.length];
+							secs.textContent = (ms / 1000).toFixed(1) + 's';
+						};
+						paint();
+						thinkTimer = setInterval(paint, 100);
+					}
+
+					function stopThink() {
+						if (thinkTimer !== null) {
+							clearInterval(thinkTimer);
+							thinkTimer = null;
+						}
+						if (thinkBox) {
+							thinkBox.remove();
+							thinkBox = null;
+						}
+					}
+
+					// 从发出请求到现在过了多少秒。思考行的秒表读它，回答收尾时
+					// 播报的「共 X 秒」也读它——同一个起点，两处口径不会打架。
+					function elapsedSec() {
+						return thinkStart ? (Date.now() - thinkStart) / 1000 : 0;
+					}
+
+					/* ---------- 停止 / 重新生成 / 复制 ---------- */
+					var controller = null; // 当前这次请求的中止手柄
+					var stopped = false; // 是不是用户主动停的（用来区分「网络断了」）
+
+					function setBusy(on) {
+						sending = on;
+						// 生成期间这个按钮变成「停止」，而且**必须保持可点**——
+						// 以前这里写的是 setAttribute('disabled')，那是还没有中止功能的年代。
+						sendBtn.classList.toggle('is-stop', on);
+						sendBtn.textContent = on ? '■' : '↑';
+						sendBtn.setAttribute('aria-label', on ? '停止生成' : '发送');
+					}
+
+					function stop() {
+						if (!sending || !controller) return;
+						stopped = true;
+						controller.abort();
+					}
+
+					/* 复制三级兜底。第三级不是摆设：这个站是 IP + 端口的 **http** 站点，
+					   navigator.clipboard 在非安全上下文里根本不存在，也就是说
+					   访客走的其实基本都是 execCommand 那一级。 */
+					function copyText(text, okMsg) {
+						if (!text) return;
+						var ok = function () {
+							setNote(okMsg || '已复制');
+							announce(okMsg || '已复制');
+						};
+						var manual = function () {
+							// ta.select() 会把焦点抢过去，ta.remove() 之后焦点就掉到 body 上——
+							// 用户本来在输入框里打字的话，光标会凭空消失。先记下来还回去。
+							var focused = document.activeElement;
+							var ta = document.createElement('textarea');
+							ta.value = text;
+							ta.setAttribute('readonly', '');
+							// 不能用 display:none / hidden：那样选不中，execCommand 也就复制不到
+							ta.style.position = 'fixed';
+							ta.style.top = '0';
+							ta.style.left = '0';
+							ta.style.opacity = '0';
+							document.body.appendChild(ta);
+							ta.select();
+							var done = false;
+							try {
+								done = !!(document.execCommand && document.execCommand('copy'));
+							} catch (e) {
+								done = false;
+							}
+							ta.remove();
+							if (focused && focused.focus && focused.isConnected) {
+								try {
+									focused.focus();
+								} catch (e2) {
+									/* 元素已经不在了，忽略 */
+								}
+							}
+							if (done) ok();
+							else setNote('浏览器不允许自动复制，请手动选中后按 Ctrl/⌘ + C', 'warn');
+						};
+						if (navigator.clipboard && navigator.clipboard.writeText) {
+							navigator.clipboard.writeText(text).then(ok, manual);
+						} else {
+							manual();
+						}
+					}
+
+					function mkAction(label, title, fn) {
+						var b = document.createElement('button');
+						b.type = 'button';
+						b.className = 'chat-action';
+						b.textContent = label;
+						b.title = title;
+						b.addEventListener('click', fn);
+						return b;
+					}
+
+					// 操作栏只挂在**最后一条**助手消息上：给每条回复都挂一排「重新生成」
+					// 没有意义（只有最后一条能重来），每行都挂一排「复制」又太吵。
+					function updateActions() {
+						var all = log.querySelectorAll('.chat-msg--ai');
+						for (var i = 0; i < all.length; i++) {
+							var old = all[i].querySelector('.chat-actions');
+							if (old) old.remove();
+						}
+						var last = all[all.length - 1];
+						if (!last || last.classList.contains('is-streaming') || !last.__src) return;
+
+						var bar = document.createElement('div');
+						bar.className = 'chat-actions';
+						// 复制的是 **markdown 原文**（从 __src 拿，不是从 DOM 拿），
+						// 这样粘到别处还能保留格式，而不是一堆压平的纯文本
+						bar.appendChild(
+							mkAction('复制', '复制这条回复（markdown 原文）', function () {
+								copyText(last.__src || '', '已复制回复');
+							}),
+						);
+						// 服务端是在调用上游**之前**计数的，所以重新生成必然再扣一次。
+						// 这件事必须写在按钮上，不能让用户自己发现。
+						bar.appendChild(
+							mkAction('重新生成', '重新生成（会再消耗 1 次免费额度）', function () {
+								regenerate(last);
+							}),
+						);
+						last.appendChild(bar);
+					}
+
+					// 重新生成：丢掉最后一条助手回复，用同一条用户提问再问一次。
+					// 刻意**复用 send()**（只加一个 reuseLastUser 开关），而不是抄一份流程——
+					// 抄一份就意味着以后每个改动都要记得改两处。
+					function regenerate(el) {
+						if (sending) return;
+						var all = log.querySelectorAll('.chat-msg--ai');
+						if (all[all.length - 1] !== el) return;
+						if (history.length && history[history.length - 1].role === 'assistant') history.pop();
+						saveHistory();
+						el.remove();
+						send(null, { reuseLastUser: true });
+					}
+
+					function markStopped(el) {
+						var s = document.createElement('div');
+						s.className = 'chat-stopped';
+						s.textContent = '已停止生成';
+						el.appendChild(s);
+						announce('已停止生成，已保留收到的部分');
+					}
+
+					// 一次回复的收尾：正常结束、用户停止、上游中断都走这里。
+					// 做一次权威的全量渲染（半截围栏/半截标记这时按最终文本重算），
+					// 有内容就落库。返回 false 表示一个字都没收到。
+					function finishReply(el, acc) {
+						// isConnected 这一条管的是「生成中途点了清空」：
+						// 清空把气泡从文档里摘掉了，这里要是照常落库，
+						// 那半截回答会凭空回到一个已经清干净的 history 里。
+						if (!acc || !el.isConnected) {
+							el.remove();
+							return false;
+						}
+						renderInto(el, acc, true);
+						announce('回复完成，共 ' + elapsedSec().toFixed(1) + ' 秒');
+						history.push({ role: 'assistant', content: acc });
+						saveHistory();
+						scrollDown();
+						return true;
+					}
+
 					/* ---------- 发送 ---------- */
-					async function send(text) {
-						if (sending || !text.trim()) return;
-						sending = true;
-						sendBtn.setAttribute('disabled', '');
+					async function send(text, opts) {
+						opts = opts || {};
+						if (sending) return;
+						// 重生成不带新问题：最后一条本来就是 user，不用再 push 一次
+						if (!opts.reuseLastUser && (!text || !text.trim())) return;
+
+						stopped = false;
+						controller = new AbortController();
+						setBusy(true);
 						setNote('');
 						empty.setAttribute('hidden', '');
 
-						history.push({ role: 'user', content: text });
-						addBubble('user', text);
-						saveHistory();
-						scrollDown();
+						if (!opts.reuseLastUser) {
+							history.push({ role: 'user', content: text });
+							addBubble('user', text);
+							saveHistory();
+							scrollDown(true);
+						}
 
 						var bubble = addBubble('assistant', '');
 						var aiEl = bubble.el;
-						var aiP = bubble.p;
+						var acc = '';
 						aiEl.classList.add('is-streaming');
+						startThink(aiEl);
+						announce('正在生成回复');
 
 						try {
 							var res = await fetch('/api/chat', {
 								method: 'POST',
 								headers: { 'Content-Type': 'application/json' },
-								body: JSON.stringify({ messages: history, userKey: savedKey() }),
+								body: JSON.stringify({ messages: windowed(), userKey: savedKey() }),
+								signal: controller.signal,
 							});
 
 							if (!res.ok) {
@@ -232,8 +919,13 @@ import { SITE_TITLE } from '../consts';
 									return {};
 								});
 								aiEl.remove();
-								history.pop();
+								// 重新生成那次没有 push 用户消息，pop 掉的会是用户**上一条**提问
+								if (!opts.reuseLastUser) history.pop();
+								// 走到这里如果是因为「对话过长」，说明内存里的历史越过了服务端上限。
+								// 光 pop 一条下一轮还会再撞，直接强制回合法窗口。
+								history = windowed();
 								saveHistory();
+								restoreInput(text);
 								setNote(data.error || '请求失败（' + res.status + '）', 'warn');
 								if (data.needKey) openKeyPanel();
 								return;
@@ -262,41 +954,108 @@ import { SITE_TITLE } from '../consts';
 									if (!payload || payload === '[DONE]') continue;
 									try {
 										var j = JSON.parse(payload);
+										// 后端空闲看门狗发的收尾帧（见 src/server/chat.ts）。
+										// 抛出去走 catch：这样「模型超时」和「自己网断了」能分开报。
+										if (j.error) throw new Error(j.error);
 										var delta = j.choices && j.choices[0] && j.choices[0].delta;
 										delta = delta && delta.content;
 										if (typeof delta === 'string' && delta) {
+											// 第一个 token 到了：等待状态结束，秒表停下
+											if (!acc) stopThink();
 											acc += delta;
-											aiP.textContent = acc;
-											scrollDown();
+											// 只登记，不立刻画——合并到一帧里再渲染一次
+											scheduleRender(aiEl, acc);
 										}
 									} catch (e) {
-										/* 忽略不完整的分片 */
+										// 上面那条主动抛的错要放行；只有 JSON 解析失败（分片不完整）才忽略
+										if (!(e instanceof SyntaxError)) throw e;
 									}
 								}
 							}
 
+							// 收尾：把还没画的那一帧丢掉，做一次权威的全量渲染。
+							// 半截围栏/半截行内标记在这里全部按最终文本重算一遍。
+							cancelRender();
 							aiEl.classList.remove('is-streaming');
-							if (acc) {
-								history.push({ role: 'assistant', content: acc });
-								saveHistory();
+							if (finishReply(aiEl, acc)) {
+								if (stopped) markStopped(aiEl);
+								updateActions();
 							} else {
-								aiEl.remove();
 								setNote('没有收到回复，请重试', 'warn');
 							}
 						} catch (e) {
-							aiEl.remove();
-							history.pop();
-							saveHistory();
-							setNote('网络异常或服务不可用，请稍后再试', 'warn');
+							// 用户主动点停止：不算失败，不报错，已经收到的半截回答照常留下。
+							// 半截回答进上下文也是用户预期的——他可以说「继续」。
+							if (stopped || (e && e.name === 'AbortError')) {
+								cancelRender();
+								// abort 信号本身已经会让浏览器断掉这条连接（服务端的
+								// request.signal 因此被触发，上游那边才会停），这里再 cancel
+								// 一次是双保险，也顺手把还在排队的 chunk 丢掉。
+								try {
+									if (reader) Promise.resolve(reader.cancel()).catch(function () {});
+								} catch (e2) {
+									/* 流已经关了 */
+								}
+								aiEl.classList.remove('is-streaming');
+								if (finishReply(aiEl, acc)) {
+									markStopped(aiEl);
+									updateActions();
+								}
+							} else {
+								aiEl.remove();
+								if (!opts.reuseLastUser) history.pop();
+								history = windowed();
+								saveHistory();
+								restoreInput(text);
+								var em = (e && e.message) || '网络异常或服务不可用，请稍后再试';
+								setNote(em, 'warn');
+								announce(em);
+							}
 						} finally {
-							sending = false;
-							sendBtn.removeAttribute('disabled');
+							// 失败分支的提前 return 也会走到这里：丢掉还没画的那一帧，
+							// 免得它对着一个已经被 remove 掉的节点渲染。
+							cancelRender();
+							stopThink();
+							controller = null;
+							setBusy(false);
 							input.focus();
 						}
 					}
 
 					/* ---------- 交互 ---------- */
+					// 预设问题胶囊。同样走委托：#chat-sugs 本身在 #chat-empty 里，
+					// 而 #chat-empty 只有 hidden 的开关，不会被替换，但委托写起来更省事也更稳。
+					var sugs = document.getElementById("chat-sugs");
+					if (sugs) {
+						sugs.addEventListener("click", function (e) {
+							var t = e.target;
+							var chip = t && t.closest ? t.closest(".chat-chip") : null;
+							if (!chip) return;
+							var q = chip.getAttribute("data-q");
+							// 直接发出去，不填进输入框——用户点的是「问这句」，不是「把这句填好给我改」
+							if (q) send(q);
+						});
+					}
+
+					// 代码块的复制按钮用**事件委托**，不能逐个绑：这个按钮是
+					// patchBlocks 每次重绘时新建出来的，绑在上面的监听会随着旧节点一起被丢掉。
+					log.addEventListener('click', function (e) {
+						var t = e.target;
+						var btn = t && t.closest ? t.closest('[data-copy-code]') : null;
+						if (!btn) return;
+						var pre = btn.parentNode;
+						var code = pre && pre.querySelector ? pre.querySelector('code') : null;
+						var src = code ? code.textContent : '';
+						// marked 生成的 <code> 内容结尾总挂一个换行，那是围栏渲染出来的，
+						// 不属于代码本身。只去**结尾**这一个：前导缩进是代码的一部分，不能跟着 trim。
+						src = src.replace(/\n$/, '');
+						copyText(src, '已复制代码');
+					});
+
 					document.getElementById('chat-clear').addEventListener('click', function () {
+						// 正在生成时先掐掉：否则那个气泡已经被 remove 了，
+						// 读循环还在往一个脱离文档的节点上渲染，白白烧 token。
+						if (sending) stop();
 						history = [];
 						saveHistory();
 						log.querySelectorAll('.chat-msg').forEach(function (n) {
@@ -351,8 +1110,19 @@ import { SITE_TITLE } from '../consts';
 						if (e.key === 'Escape' && !keyPanel.hasAttribute('hidden')) closeKeyPanel();
 					});
 
+					// 生成期间这个按钮是「停止」。不能靠 form 的 submit 去分流：
+					// 输入框里按回车也会派发 submit，那样用户边等边打下一句、敲个回车
+					// 就会把正在生成的回答掐掉。所以停只认「点按钮」这一个动作。
+					sendBtn.addEventListener('click', function (e) {
+						if (!sending) return; // 不生成时照常提交，交给下面的 submit
+						e.preventDefault(); // 取消掉这次点击的默认行为，submit 就不会触发
+						stop();
+					});
+
 					form.addEventListener('submit', function (e) {
 						e.preventDefault();
+						// 兜底：万一哪次点击的默认行为没被取消，也不能重复发一次
+						if (sending) return;
 						var text = input.value.trim();
 						if (!text) return;
 						input.value = '';
@@ -505,6 +1275,42 @@ import { SITE_TITLE } from '../consts';
 	.chat-empty .dim {
 		opacity: 0.7;
 		font-size: 0.94em;
+	}
+
+	/* —— 预设问题胶囊 ——
+	   这一整块是 scoped <style>（Astro 会给选择器加 data-astro-cid）。
+	   能写在这里是因为这些按钮在 .astro 模板里，不在运行时 createElement 出来——
+	   运行时节点匹配不上带 cid 的规则（见 <style is:global> 顶上那段注释）。
+	   以后要往这儿加**动态生成**的东西，得挪到 global 那块去。 */
+	.chat-sugs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 0.9em;
+	}
+	.chat-chip {
+		font-family: var(--mono);
+		font-size: 11.5px;
+		line-height: 1.4;
+		text-align: left;
+		padding: 0.45em 0.7em;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--bg-elevated);
+		color: rgb(var(--gray));
+		cursor: pointer;
+		transition: color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+	}
+	.chat-chip:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+		transform: translateY(-1px);
+	}
+	.chat-chip:focus-visible {
+		color: var(--accent);
+		border-color: var(--accent-border);
+		outline: 2px solid var(--accent-border);
+		outline-offset: 2px;
 	}
 
 	/* —— 提示 —— */
@@ -735,37 +1541,164 @@ import { SITE_TITLE } from '../consts';
 -->
 <style is:global>
 	.chat-page .chat-msg {
-		max-width: 78%;
-		padding: 0.65em 0.9em;
-		border-radius: 12px;
-		border: 1px solid;
 		font-size: 0.92rem;
 		line-height: 1.75;
 		animation: msg-in 0.2s ease both;
 	}
-	.chat-page .chat-msg p {
+
+	/* ===== 用户：还是一个气泡 ===== */
+	.chat-page .chat-msg--user {
+		align-self: flex-end;
+		max-width: 78%;
+		padding: 0.65em 0.9em;
+		border-radius: 12px;
+		border: 1px solid var(--accent-border);
+		border-bottom-right-radius: 4px;
+		color: var(--accent);
+		background: var(--accent-soft);
+	}
+	/* pre-wrap 只给用户气泡。助手那边是 markdown 渲染出来的块结构，
+	   再叠一层 pre-wrap 会把代码块和列表的换行翻一倍。 */
+	.chat-page .chat-msg--user p {
 		margin: 0;
 		white-space: pre-wrap;
 		word-break: break-word;
 	}
-	.chat-page .chat-msg--user {
-		align-self: flex-end;
-		color: var(--accent);
-		background: var(--accent-soft);
-		border-color: var(--accent-border);
-		border-bottom-right-radius: 4px;
-	}
+
+	/* ===== 助手：不再是气泡，而是全宽正文列 =====
+	   代码块、表格、嵌套列表挤在 78% 宽的圆角气泡里根本没法看。
+	   现在主流聊天界面也都是这么分的：用户留气泡，助手铺开占满。 */
 	.chat-page .chat-msg--ai {
-		align-self: flex-start;
+		align-self: stretch;
+		width: 100%;
+		max-width: 100%;
 		color: rgb(var(--gray-dark));
-		background: var(--bg-elevated);
-		border-color: var(--border);
-		border-bottom-left-radius: 4px;
+		line-height: 1.8;
 	}
-	.chat-page .chat-msg.is-streaming p::after {
+
+	/* ===== 助手正文（markdown 渲染结果）=====
+	   这张样式表里的选择器必须都带 .chat-page 前缀（原因见本块顶部的注释），
+	   而且**不能**挪进上面的 scoped <style>：那里的规则会带上 data-astro-cid，
+	   而 .chat-md 里的节点全是运行时 createElement 出来的，匹配不上。 */
+	.chat-page .chat-md > *:first-child { margin-top: 0; }
+	.chat-page .chat-md > *:last-child { margin-bottom: 0; }
+	.chat-page .chat-md p { margin: 0.65em 0; }
+	.chat-page .chat-md ul,
+	.chat-page .chat-md ol { margin: 0.65em 0; padding-left: 1.5em; }
+	.chat-page .chat-md li { margin: 0.25em 0; }
+	.chat-page .chat-md li > p { margin: 0.25em 0; }
+	.chat-page .chat-md h1,
+	.chat-page .chat-md h2,
+	.chat-page .chat-md h3,
+	.chat-page .chat-md h4 {
+		margin: 1.1em 0 0.5em;
+		line-height: 1.4;
+		color: var(--text-strong, rgb(var(--gray-dark)));
+	}
+	.chat-page .chat-md h1 { font-size: 1.25em; }
+	.chat-page .chat-md h2 { font-size: 1.15em; }
+	.chat-page .chat-md h3 { font-size: 1.05em; }
+	.chat-page .chat-md h4 { font-size: 1em; }
+	/* 和详情页正文一致的「金色竖条」，让层级一眼可辨 */
+	.chat-page .chat-md h2,
+	.chat-page .chat-md h3 {
+		padding-left: 0.6em;
+		border-left: 3px solid var(--accent);
+	}
+	.chat-page .chat-md a {
+		color: var(--accent);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+	.chat-page .chat-md blockquote {
+		margin: 0.7em 0;
+		padding: 0.2em 0 0.2em 0.9em;
+		border-left: 3px solid var(--accent-border);
+		color: rgb(var(--gray));
+	}
+	.chat-page .chat-md hr {
+		margin: 1.1em 0;
+		border: none;
+		border-top: 1px solid var(--border);
+	}
+	.chat-page .chat-md strong { color: var(--text-strong, #fff); }
+	/* 行内代码；代码块（pre 里的）另行处理，不要叠底色 */
+	.chat-page .chat-md code {
+		padding: 0.12em 0.4em;
+		border-radius: 5px;
+		border: 1px solid var(--border);
+		background: var(--bg-elevated);
+		font-family: var(--mono);
+		font-size: 0.88em;
+	}
+	.chat-page .chat-md pre code {
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: inherit;
+	}
+	/* 代码块皮肤全部来自 global.css 的 .chat-page .astro-code 那一组
+	   （终端标题栏 + 红黄绿圆点 + 横向滚动，和详情页共用），这里只压一下外边距。 */
+	.chat-page .chat-md .astro-code {
+		margin: 0.8em 0;
+		font-size: 12.5px;
+	}
+	.chat-page .chat-md table {
+		width: 100%;
+		margin: 0.8em 0;
+		border-collapse: collapse;
+		font-size: 0.9em;
+	}
+	.chat-page .chat-md th,
+	.chat-page .chat-md td {
+		padding: 0.45em 0.7em;
+		border: 1px solid var(--border);
+		text-align: left;
+	}
+	.chat-page .chat-md th {
+		background: var(--bg-elevated);
+		color: var(--text-strong, #fff);
+	}
+	.chat-page .chat-md tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
+
+	/* 代码块右上角的复制按钮：悬停才显形，免得正文里到处是按钮 */
+	.chat-page .chat-copy-code {
+		position: absolute;
+		top: 6px;
+		right: 8px;
+		padding: 0.25em 0.6em;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: var(--bg-elevated);
+		color: rgb(var(--gray));
+		font-family: var(--mono);
+		font-size: 11px;
+		cursor: pointer;
+		opacity: 0;
+		transition: opacity 0.15s ease, color 0.15s ease;
+	}
+	.chat-page .astro-code:hover .chat-copy-code,
+	.chat-page .chat-copy-code:focus-visible { opacity: 1; }
+	.chat-page .chat-copy-code:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+
+	/* 流式光标做成最后一个块的伪元素，**不占 DOM**——
+	   局部重绘只替换变化的块，光标要是真实节点就得每次管它的位置。
+	   注意 ::after 不能选用法：上面那条「.chat-msg 规则」的测试断言会把
+	   带 ::after 的选择器排除掉，是有意的。 */
+	.chat-page .chat-msg.is-streaming .chat-md > *:last-child::after {
 		content: '▊';
 		color: var(--green);
 		margin-left: 2px;
+		animation: blink 1s steps(1) infinite;
+	}
+	/* 一个块都还没渲染出来时（刚建气泡、正文还空着）留个光标，
+	   否则等待期间界面上一点反馈都没有。 */
+	.chat-page .chat-msg.is-streaming .chat-md:empty::after {
+		content: '▊';
+		color: var(--green);
 		animation: blink 1s steps(1) infinite;
 	}
 	@keyframes msg-in {
@@ -782,5 +1715,108 @@ import { SITE_TITLE } from '../consts';
 		50% {
 			opacity: 0;
 		}
+	}
+
+	/* 减少动效偏好下显式把光标定住。
+	   global.css 那条兜底是 animation-duration:0.01ms + iteration-count:1，
+	   靠「跑完一次就回到初始态」让光标常亮——能用，但依赖的是两个属性叠加出来的
+	   副作用，读代码的人看不出来。这里写明意图，免得哪天动那条兜底时光标直接消失。 */
+	@media (prefers-reduced-motion: reduce) {
+		.chat-page .chat-msg,
+		.chat-page .chat-msg.is-streaming .chat-md > *:last-child::after,
+		.chat-page .chat-msg.is-streaming .chat-md:empty::after {
+			animation: none;
+			opacity: 1;
+		}
+	}
+
+	/* ---------- 思考中（首字之前的等待） ---------- */
+	.chat-page .chat-think {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5em;
+		font-family: var(--mono);
+		font-size: 12px;
+		color: rgb(var(--gray));
+	}
+	/* 十个盲文字符横排在一个 1ch 宽的窗口里，靠 steps() 逐格平移露出来。
+	   纯 CSS，不跑 JS 动画——所以「减少动效」时也好处理。 */
+	.chat-page .chat-spin {
+		display: inline-block;
+		width: 1ch;
+		overflow: hidden;
+		vertical-align: baseline;
+		color: var(--green);
+	}
+	.chat-page .chat-spin > span {
+		display: inline-block;
+		animation: ch-spin 0.8s steps(10) infinite;
+	}
+	@keyframes ch-spin {
+		to {
+			transform: translateX(-10ch);
+		}
+	}
+	.chat-page .chat-secs {
+		opacity: 0.6;
+		font-variant-numeric: tabular-nums;
+	}
+	/* 这条必须写在上面 .chat-spin > span 那条**之后**：两者特异性一样，
+	   媒体查询本身不加权，谁在后面谁赢。放到前面去就是一条死规则。
+	   而且只能写 animation: none，不能靠全局那条「跑完一次」：跑完会停在
+	   translateX(-10ch)，那个 1ch 宽的窗口正好露出第 11 格——一片空白。
+	   关掉动画则停在第一格，静态显示 ⠋，仍然是个能看懂的状态。 */
+	@media (prefers-reduced-motion: reduce) {
+		.chat-page .chat-spin > span {
+			animation: none;
+		}
+	}
+
+	/* ---------- 停止 / 重新生成 / 复制 ---------- */
+	/* 生成期间发送按钮变成停止键。做成本页唯一一个「暖色」控件：
+	   其余按钮都是金/灰，红色让它在流式过程中一眼可辨。 */
+	.chat-page #chat-send.is-stop {
+		color: #f85149;
+		border-color: rgb(248 81 73 / 0.4);
+	}
+	.chat-page #chat-send.is-stop:hover {
+		background: rgb(248 81 73 / 0.12);
+	}
+
+	/* 操作栏挂在助手消息尾部，**不进 .chat-md**——那是每帧被替换的区域，
+	   放进去会在流式结束的瞬间被 patchBlocks 干掉。 */
+	.chat-page .chat-actions {
+		display: flex;
+		gap: 6px;
+		margin-top: 8px;
+		/* 父级 .chat-msg--ai 是块级容器（不是 flex），所以这里用 fit-content
+		   收窄盒子本身；光靠 align-self 是没用的，那要父级是 flex 才生效。 */
+		width: fit-content;
+	}
+	.chat-page .chat-action {
+		font-family: var(--mono);
+		font-size: 11px;
+		padding: 0.25em 0.6em;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: var(--bg-elevated);
+		color: rgb(var(--gray));
+		cursor: pointer;
+		/* 常驻可见，不做 hover 才浮现：这两个都是新功能，
+		   藏起来的话用户根本不知道有「重新生成」这回事。 */
+		transition: color 0.15s ease, border-color 0.15s ease;
+	}
+	.chat-page .chat-action:hover,
+	.chat-page .chat-action:focus-visible {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+
+	.chat-page .chat-stopped {
+		margin-top: 6px;
+		font-family: var(--mono);
+		font-size: 11px;
+		color: rgb(var(--gray));
+		opacity: 0.75;
 	}
 </style>

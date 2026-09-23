@@ -920,8 +920,15 @@ td {
 
 /* ===== 详情页代码块 → 终端窗格 =====
    shiki 渲染为 <pre class="astro-code" data-language="...">，带内联主题样式。
-   内联样式优先级高于选择器，故对 background/overflow 用 !important 覆盖。 */
-.post-body .astro-code {
+   内联样式优先级高于选择器，故对 background/overflow 用 !important 覆盖。
+
+   聊天页也用这套皮肤（第二组选择器）：那边是客户端 markdown 渲染出来的
+   <pre class="astro-code" data-language="...">，跟 shiki 的产物结构一致——
+   所以终端标题栏、红黄绿圆点、横向滚动全都白拿。
+   两侧都靠 .astro-code 这个类名挂钩，改这里的结构要同时想到两边。
+   聊天页特有的差异（更小的外边距、复制按钮）写在下面对应的 .chat-page 块里。 */
+.post-body .astro-code,
+.chat-page .astro-code {
 	position: relative;
 	display: flex;
 	flex-direction: column;
@@ -937,7 +944,8 @@ td {
 	line-height: 1.7;
 }
 /* 终端标题栏：macOS 红黄绿圆点 + 语言名（attr(data-language)） */
-.post-body .astro-code::before {
+.post-body .astro-code,
+.chat-page .astro-code::before {
 	content: attr(data-language);
 	display: flex;
 	align-items: center;
@@ -957,7 +965,8 @@ td {
 	background-repeat: no-repeat;
 }
 /* 代码区：横向滚动（标题栏保持不动）、不折行、舒适行高 */
-.post-body .astro-code > code {
+.post-body .astro-code,
+.chat-page .astro-code > code {
 	display: block;
 	min-width: 0;
 	padding: 0.9em 1.1em 1.1em;
@@ -969,18 +978,22 @@ td {
 	color: rgb(var(--gray-dark));
 }
 /* 代码区滚动条微美化 */
-.post-body .astro-code > code::-webkit-scrollbar {
+.post-body .astro-code,
+.chat-page .astro-code > code::-webkit-scrollbar {
 	height: 8px;
 }
-.post-body .astro-code > code::-webkit-scrollbar-thumb {
+.post-body .astro-code,
+.chat-page .astro-code > code::-webkit-scrollbar-thumb {
 	background: var(--border);
 	border-radius: 8px;
 	border: 2px solid #010409;
 }
-.post-body .astro-code > code::-webkit-scrollbar-thumb:hover {
+.post-body .astro-code,
+.chat-page .astro-code > code::-webkit-scrollbar-thumb:hover {
 	background: #4a5059;
 }
-.post-body .astro-code > code::-webkit-scrollbar-track {
+.post-body .astro-code,
+.chat-page .astro-code > code::-webkit-scrollbar-track {
 	background: transparent;
 }
 
