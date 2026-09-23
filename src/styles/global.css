@@ -453,6 +453,167 @@ td {
 	}
 }
 
+/* ===== 站长形象（终端机器人）=====
+   组件本身在 src/components/TerminalBot.vue，但这个 SFC **刻意不写 <style>**，
+   视觉全在这里。理由写在那个文件的头部注释里，一句话：SSR 首帧即最终样子，
+   而且样式不会被带进全站共享 chunk。
+   定位放在 .astro 的静态槽上（.term-bot-slot），不依赖 <astro-island> 的盒模型。 */
+.term-bot-slot {
+	position: absolute;
+	/* 让开顶部的红黄绿圆点栏（34px）和居中的 .term-code */
+	right: clamp(1em, 3.5%, 2em);
+	top: 52%;
+	transform: translateY(-50%);
+	z-index: 1; /* 压在 .term-decor（z-index:0）之上 */
+	width: clamp(118px, 15vw, 176px);
+	/* 窄屏交给下面的断点收起，这里不设 pointer-events:none——
+	   整块可点正是这个岛存在的意义 */
+}
+.term-bot {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.5em;
+	text-decoration: none;
+	color: inherit;
+}
+.term-bot-svg {
+	width: 100%;
+	height: auto;
+	display: block;
+	overflow: visible;
+	animation: tb-float 5.2s ease-in-out infinite;
+	filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+}
+
+/* —— 机器人本体。描边用金色（和站点强调色同源），机身走深色 —— */
+.tb-head,
+.tb-body {
+	fill: #0d1117;
+	stroke: var(--accent);
+	stroke-width: 2;
+}
+.tb-neck,
+.tb-foot {
+	fill: var(--accent);
+	opacity: 0.75;
+}
+.tb-antenna {
+	stroke: var(--accent);
+	stroke-width: 2;
+	opacity: 0.7;
+}
+.tb-lamp {
+	fill: var(--green);
+	animation: tb-pulse 2.4s ease-in-out infinite;
+}
+.tb-eyes path {
+	/* 眼睛不填充，只描边：这样 >_ 才是「画」出来的折线和横杠 */
+	fill: none;
+	stroke: var(--accent);
+	stroke-width: 3;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+/* 眨眼。transform-box 必须写：默认参照的是最近的 viewBox 原点，
+   而不是元素自己的包围盒，不写的话缩放会把整只眼睛甩到别处去。 */
+.tb-eyes {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: tb-blink 4.6s infinite;
+}
+.tb-slot {
+	stroke: rgba(227, 179, 65, 0.45);
+	stroke-width: 2;
+	stroke-linecap: round;
+}
+
+/* —— 台词气泡 —— */
+.term-bot-line {
+	font-family: var(--mono);
+	font-size: 0.66em;
+	line-height: 1.5;
+	text-align: center;
+	color: var(--accent);
+	background: rgba(227, 179, 65, 0.08);
+	border: 1px solid rgba(227, 179, 65, 0.28);
+	border-radius: var(--radius-sm);
+	padding: 0.3em 0.6em;
+	transition: background 0.2s ease, color 0.2s ease;
+}
+.term-bot:hover .term-bot-line,
+.term-bot:focus-visible .term-bot-line {
+	background: rgba(227, 179, 65, 0.18);
+	color: rgb(var(--black));
+}
+.term-bot:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
+	border-radius: var(--radius-sm);
+}
+
+@keyframes tb-float {
+	0%,
+	100% {
+		transform: translateY(0);
+	}
+	50% {
+		transform: translateY(-5px);
+	}
+}
+@keyframes tb-blink {
+	0%,
+	92%,
+	100% {
+		transform: scaleY(1);
+	}
+	95%,
+	97% {
+		transform: scaleY(0.12);
+	}
+}
+@keyframes tb-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+/* 减少动效：全部定住。必须写在这里（上面那三条 keyframes 之后），
+   否则同特异性下会被后面的 animation 简写覆盖回去。 */
+@media (prefers-reduced-motion: reduce) {
+	.term-bot-svg,
+	.tb-eyes,
+	.tb-lamp {
+		animation: none;
+	}
+	/* 眼睛定在「睁着」那一帧，别停在眨眼的中途 */
+	.tb-eyes {
+		transform: none;
+	}
+}
+
+/* 窄一点：机器人缩小，别去挤 .greeting 和 .term-code */
+@media (max-width: 860px) {
+	.term-bot-slot {
+		width: 120px;
+		right: 0.8em;
+	}
+	.term-bot-line {
+		font-size: 0.6em;
+	}
+}
+/* 手机宽度直接收起：这个宽度上终端窗格里没有它的位置，
+   而顶栏本来就有 /chat/ 的入口，不至于找不到。 */
+@media (max-width: 720px) {
+	.term-bot-slot {
+		display: none;
+	}
+}
+
 /* ===== 标签徽章 ===== */
 .tags {
 	display: flex;

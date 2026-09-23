@@ -1,5 +1,6 @@
 ---
 import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
+import TerminalBot from './TerminalBot.vue';
 ---
 
 <div class="terminal">
@@ -17,8 +18,18 @@ import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
 			<span class="tc-line"><b class="tc-p">$</b> whoami</span>
 			<span class="tc-line"><b class="tc-ok">✔</b> 18 projects indexed</span>
 			<span class="tc-line"><b class="tc-c">#</b> dark terminal · busuanzi on</span>
-			<span class="tc-line"><b class="tc-k">git</b> push origin main <b class="tc-a">→</b> <b class="tc-ok">deploy ok</b></span>
+			<span class="tc-line"><b class="tc-k">git</b> push origin main <b class="tc-a">→</b> <b class="tc-ok">systemctl restart blog</b></span>
 		</div>
+	</div>
+
+	<!--
+		站长形象。定位交给外层这个静态槽，不依赖 <astro-island> 包装元素的盒模型——
+		那个元素是集成加的，哪天它换了标签名或加了样式，机器人就会跑位。
+		client:visible：机器人是首屏 SSR 出来的，Vue runtime 走动态 import，
+		滚动到可见时才水合，不进关键路径。
+	-->
+	<div class="term-bot-slot">
+		<TerminalBot client:visible />
 	</div>
 
 	<div class="line">

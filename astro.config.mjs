@@ -3,6 +3,7 @@
 import mdx from '@astrojs/mdx';
 import node from '@astrojs/node';
 import sitemap from '@astrojs/sitemap';
+import vue from '@astrojs/vue';
 import { defineConfig, fontProviders } from 'astro/config';
 
 // 只有一种部署形态：Node adapter + /api/chat，永远在线。
@@ -113,6 +114,12 @@ export default defineConfig({
 	},
 	integrations: [
 		mdx(),
+		// 全站唯一的 Vue 岛：/home/ 终端窗格右侧的站长形象（src/components/TerminalBot.vue）。
+		// 只为它一个组件引入整个 Vue——意味着 /home/ 会多出一份 Vue runtime。
+		// 值得的边界很窄：**只有这个岛**。聊天页是刻意保持原生 JS 的，
+		// 那页有 163 项 jsdom 回归盯着，重写的收益抵不过风险。
+		// 岛用 client:visible 挂载，SSR 出一个能点、能读的真链接，没有 JS 也照样跳 /chat/。
+		vue(),
 		// /chat/ 现在是真功能页，照常收录（以前静态构建的那版说明页要排除在外，现在没这回事了）
 		sitemap(),
 		chatApiIntegration,
