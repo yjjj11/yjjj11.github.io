@@ -3,16 +3,12 @@ import '../styles/global.css';
 import { Font } from 'astro:assets';
 import { SITE_TITLE, SITE_DESCRIPTION } from '../consts';
 
-// 「按任意键」之后去哪儿：服务器构建进整页对话，静态构建（GitHub Pages）
-// 产物里没有 /api/chat，所以退回现在的首页。
+// 「按任意键」之后去哪儿：进整页对话。
 //
-// 必须在 frontmatter 里算、再顺着 data- 属性传下去：下面那段是 <script is:inline>，
-// 内联脚本不过打包器，既吃不到 vite.define 的 __SERVER_BUILD__，也不会把 {enterHref}
-// 这类插值求值（会原样输出成语法错误）。挂在 body 上也顺带可 grep、可断言。
-const enterHref = __SERVER_BUILD__ ? '/chat/' : '/home/';
-const enterHint = __SERVER_BUILD__
-	? '按任意键进入对话 · press any key to chat'
-	: '按任意键进入首页 · press any key to enter';
+// 目标地址写死在下面那段 <script is:inline> 里——内联脚本不过打包器，
+// 既不做 {插值} 求值（那会原样输出成语法错误），也吃不到 vite.define 的常量。
+// 以前这里要在 frontmatter 里算好、再顺着 body 的 data- 属性传下去，
+// 那是因为静态构建得退回 /home/；站点搬到自己的服务器后没有第二种目标了。
 ---
 <!doctype html>
 <html lang="zh-CN">
@@ -25,7 +21,7 @@ const enterHint = __SERVER_BUILD__
 		<meta name="description" content={SITE_DESCRIPTION} />
 		<Font cssVariable="--font-atkinson" preload />
 	</head>
-	<body class="splash" data-enter={enterHref}>
+	<body class="splash">
 		<!-- 终端风动态背景 -->
 		<div class="splash-bg" aria-hidden="true">
 			<div class="splash-grid"></div>
@@ -47,7 +43,7 @@ const enterHint = __SERVER_BUILD__
 					<span class="dc-line"><b class="dc-t">▲</b> 02:12:41 ready in <b class="dc-n">318</b>ms</span>
 					<span class="dc-line"><b class="dc-c">#</b> ZYJs.Blog · built with dark terminal</span>
 					<span class="dc-line"><b class="dc-k">const</b> site = <b class="dc-k">new</b> Blog&#123; theme: <b class="dc-s">'dark'</b> &#125;</span>
-					<span class="dc-line">deploy <b class="dc-a">→</b> git push origin main</span>
+					<span class="dc-line">deploy <b class="dc-a">→</b> systemctl restart blog</span>
 					<span class="dc-line"><b class="dc-ok">✔</b> 3 posts compiled in <b class="dc-n">412</b>ms</span>
 				</div>
 			</div>
@@ -66,7 +62,9 @@ const enterHint = __SERVER_BUILD__
 				{SITE_DESCRIPTION}
 			</p>
 
-			<p class="splash-hint" id="splash-hint" aria-hidden="true">{enterHint}</p>
+			<p class="splash-hint" id="splash-hint" aria-hidden="true">
+				按任意键进入对话 · press any key to chat
+			</p>
 
 			<div class="splash-marquee" aria-hidden="true">
 				<div class="mq-track">
@@ -78,7 +76,7 @@ const enterHint = __SERVER_BUILD__
 						<li>数据库</li>
 						<li>AI Agent</li>
 						<li>IO</li>
-						<li>GitHub Pages</li>
+						<li>Node SSR</li>
 						<li>Busuanzi</li>
 						<li>深色终端</li>
 					</ul>
@@ -90,7 +88,7 @@ const enterHint = __SERVER_BUILD__
 						<li>数据库</li>
 						<li>AI Agent</li>
 						<li>IO</li>
-						<li>GitHub Pages</li>
+						<li>Node SSR</li>
 						<li>Busuanzi</li>
 						<li>深色终端</li>
 					</ul>
@@ -122,10 +120,9 @@ const enterHint = __SERVER_BUILD__
 			};
 			setTimeout(type, 700);
 
-			// —— 任意键 / 点击 / 触摸 → 进对话（服务器版）或首页（静态版）——
-			// 目标由 frontmatter 按构建期常量算好，写在 body 的 data-enter 上
+			// —— 任意键 / 点击 / 触摸 → 进整页对话 ——
 			const enter = () => {
-				window.location.href = document.body.dataset.enter || '/home/';
+				window.location.href = '/chat/';
 			};
 			document.addEventListener('keydown', enter, { once: true });
 			document.addEventListener('click', enter, { once: true });

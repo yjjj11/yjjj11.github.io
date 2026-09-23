@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 
-// 这个文件只在 BUILD_TARGET=server 构建时被注入为 /api/chat 路由。
+// 这个文件被注入为 /api/chat 路由，两种构建都有（见 astro.config.mjs 的 chatApiIntegration）。
 // 密钥从服务端环境变量读取（.env），永远不会出现在前端代码里。
 
 export const prerender = false;

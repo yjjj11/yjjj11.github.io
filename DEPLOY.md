@@ -1,11 +1,11 @@
 # 部署到自己的服务器（Ubuntu / Debian）
 
-同一份代码支持两种构建，互不影响：
+**这个站只有一种部署形态：自己的服务器 + Node SSR。** 用的是 `@astrojs/node` 适配器，`/api/chat` 和整页聊天 `/chat/` 常驻，不存在「静态版没有聊天功能」这种分支了（2026-09-23 之前还支持一个发 GitHub Pages 的纯静态目标，已经拆掉，见文末「关掉 GitHub Pages」）。
 
 | 构建命令 | 产物 | 用途 |
 | --- | --- | --- |
-| `npm run build` | `dist/` 纯静态 HTML | GitHub Pages（无聊天功能） |
-| `npm run build:server` | `dist/client/` + `dist/server/` | 自己的服务器（带 `/api/chat` 和整页聊天 `/chat/`） |
+| `npm run build` | `dist/client/` + `dist/server/` | 日常构建，服务器上跑的就是这份 |
+| `npm run build:edit` | 同上，另加在线编辑接口（`save` / `create` / `meta`）+ SSR 页面 | **只在自己电脑上**编辑内容时用，见第九节 |
 
 ---
 
@@ -59,13 +59,13 @@ chmod 600 .env      # 只有 root 能读
 
 ```bash
 npm ci
-SITE_URL=http://你的服务器IP:3000 npm run build:server
+SITE_URL=http://你的服务器IP:3000 npm run build
 PORT=3000 HOST=0.0.0.0 node ./dist/server/entry.mjs
 ```
 
 浏览器打开 `http://你的服务器IP:3000/chat/` 就能聊天；从首页 `http://你的服务器IP:3000/` 按任意键也会进到这里。
 
-> `SITE_URL` 决定 sitemap 和 RSS 里的绝对地址，换成你自己的地址即可；以后有域名了改成 `https://你的域名` 再重新构建。
+> **`SITE_URL` 必须显式传。** 它决定 canonical、RSS、sitemap 和 `robots.txt` 里的绝对地址。不传的话会退回 `http://localhost:3000`——这是故意挑的一个**明显不对**的兜底值：本地构建时它就是正确答案，而生产上忘了传，地址栏和搜索引擎那边一眼就能看出问题。以后有域名了改成 `https://你的域名` 再重新构建。
 
 ## 五、做成开机自启的服务
 
@@ -105,7 +105,7 @@ journalctl -u blog -f        # 看日志
 以后更新网站：
 
 ```bash
-cd /srv/blog && git pull && npm ci && npm run build:server && systemctl restart blog
+cd /srv/blog && git pull && npm ci && npm run build && systemctl restart blog
 ```
 
 ## 六、开放端口
@@ -127,8 +127,7 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 打开 `/chat/` 只有一段说明、没有输入框 | 用的是静态构建（`npm run build`）；服务器上必须用 `npm run build:server`（静态产物里没有 `/api/chat`，页面会在构建期就退化成说明页） |
-| 顶栏没有「聊天」入口 | 同上，静态构建里那个链接指向的就是说明页 |
+| 页面能打开但样式全丢 | 多半是 `dist/` 是旧的纯静态产物。重新 `npm run build`，服务器只认 `dist/client/` + `dist/server/` 这一套 |
 | 聊天报"服务端未配置密钥" | `.env` 里 `DEEPSEEK_API_KEY` 没填，或 systemd 的 `WorkingDirectory` 不是 `/srv/blog` |
 | 聊天报 502 | 服务器连不上 `api.deepseek.com`，检查出网/防火墙 |
 | 改 `.env` 不生效 | 重启服务：`systemctl restart blog` |
@@ -151,7 +150,7 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 
 ```bash
 cd /root/code/blog
-npm run build:edit                                  # = BUILD_TARGET=server CONTENT_EDIT=1 astro build
+npm run build:edit                                  # = CONTENT_EDIT=1 astro build
 PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 ```
 
@@ -161,21 +160,20 @@ PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 
 `build:edit` 会注入 `POST /api/content/save` 和 `POST /api/content/create`，**这两个接口没有任何鉴权**——谁能访问到它们，谁就能改写、新增你磁盘上的 `.md` 文件。它们靠的是「只监听 127.0.0.1、永不暴露」这一条约束，不是靠密码。
 
-- 服务器上永远只用 `npm run build:server`（不带 `CONTENT_EDIT`），带上了写接口就会跟着上线
+- 服务器上永远只用 `npm run build`（不带 `CONTENT_EDIT`），带上了写接口就会跟着上线
 - 本机跑也别用 `HOST=0.0.0.0`，那会让同一个 Wi-Fi 下的其他设备也能改你的内容
 - `CONTENT_EDIT` **不从 `.env` 读**，只能写在命令行上（实测 Astro 不会把 `.env` 灌进构建配置的 `process.env`）。写进 `.env` 不起作用，还容易让人误以为服务器上「只是没开」
 
 > 这个开关以前叫 `NOTES_EDIT`（那时只能编辑笔记）。改名是因为它现在管着四个分区，名字得跟得上；旧名字**已经不再生效**，而唯一的调用处是 `npm run build:edit`，平时不用手敲。
 
-三种构建形态对照：
+两种构建形态对照（`/chat/`、`/api/chat` 两边都有，所以不列了）：
 
-| 命令 | 详情页 | 列表页 + 首页 | `/api/content/save` | `/api/content/create` | 编辑 / 新建按钮 | `/chat/` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `npm run build`（Pages） | 预渲染 | 预渲染 | 不存在 | 不存在 | 无 | 说明页（无聊天功能） |
-| `npm run build:server`（公网） | 预渲染 | 预渲染 | 不存在 | 不存在 | 无 | 整页聊天 |
-| `npm run build:edit`（本机） | 按请求渲染 | 按请求渲染 | 存在 | 存在 | 有 | 整页聊天 |
+| 命令 | 详情页 | 列表页 + 首页 | `/api/content/save` | `/api/content/create` | 编辑 / 新建按钮 |
+| --- | --- | --- | --- | --- | --- |
+| `npm run build`（服务器） | 预渲染 | 预渲染 | 不存在 | 不存在 | 无 |
+| `npm run build:edit`（本机） | 按请求渲染 | 按请求渲染 | 存在 | 存在 | 有 |
 
-聊天页也是**构建期**分流的：静态构建里 `/chat/` 那支分支连同它的脚本一起不输出，所以静态产物里既没有聊天 DOM 也没有聊天 JS，不靠运行时探测。顶栏的「聊天」入口两种构建都有，静态版点进去就是那张说明页（不想暴露的话把 `Header.astro` 里那个 `HeaderLink` 包一层 `__SERVER_BUILD__` 即可）。
+`CONTENT_EDIT` 是**唯一**的构建开关，而且只关乎上面这张表里的东西——它不决定站点怎么部署，只决定要不要注入那三个无鉴权的写接口。
 
 编辑构建里**列表页和首页为什么也得改成按请求渲染**：内容层（`getCollection`）是构建期固化的快照，服务端跑起来之后读的还是构建那一刻的数据。这些页面直接扫 `src/content/` 目录（`src/server/content-index.ts`），新建的文件才能立刻出现在列表里、点得进去。
 
@@ -205,11 +203,10 @@ PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 - **保存和新建都不会自动 commit / push**，只写本地 `.md` 文件。要发到公网得自己 `git add` + `git commit` + `git push`
 - 新建只能填 frontmatter 里最基本的几项（标题 / 简介 / 日期 / 分类 / 标签），日期固定取创建当天；`heroImage`、`updatedDate`、项目的 `tech` / `difficulty` / `github` 都得手工补
 - 新建出来的文件**不产生任何备份**，写坏了没有后悔药，撤销只能靠 `git checkout` / `rm`
-- 这套「立刻可见」只在**本机编辑构建**里成立。公网服务器构建（`build:server`）仍然是构建期快照，新建的内容必须重新构建才能上线
+- 这套「立刻可见」只在**本机编辑构建**里成立。服务器构建（`npm run build`）仍然是构建期快照，新建的内容必须重新构建才能上线
 - 保存前会试渲染一遍正文，渲染管线抛错就拒绝保存、原文件不动。但这**拦不住写错代码块语言**：Shiki 对不认识的语言是降级成纯文本而不是报错，实测 `astro build` 照样成功，只是那段没有高亮
 - 保存时会校验 frontmatter 逐字节不变，改不动它——这是防「写坏一个文件导致整站构建失败」的兜底
-- 编辑构建的产物里仍然带着新建面板那几十行 CSS（`global.css` 是全站共享的，组件里的 `<style>` 会漏进全站 chunk，所以样式都写在 `global.css` 里）。公网构建里这些选择器确定命中不到任何元素，属于无害残留——验证隔离性时要 grep HTML / JS，别 grep CSS，否则会看到一条假失败
-- 同理，静态构建的 `/chat/` 也会链一份含 `.chat-log` / `.chat-msg` 等选择器的 CSS（页面级 `<style>` 是无条件抽取的，和条件分支无关）。但那一页**结构里没有这些元素、也没有任何聊天脚本**，同样是无害残留
+- 服务器构建的产物里仍然带着新建面板那几十行 CSS（`global.css` 是全站共享的，组件里的 `<style>` 会漏进全站 chunk，所以样式都写在 `global.css` 里）。那些页面确定命中不到任何元素，属于无害残留——验证隔离性时要 grep HTML / JS，别 grep CSS，否则会看到一条假失败
 
 ### 一个踩过的坑：保存 ≠ 有备份
 
@@ -222,3 +219,21 @@ git add src/content/ && git commit -m "更新内容"
 ```
 
 改完发到公网同理，还得自己 `git push`。
+
+## 十、关掉 GitHub Pages
+
+站点以前同时发一份到 GitHub Pages（`https://yjjj11.github.io`）。2026-09-23 决定收敛到只发自己的服务器，仓库里的 `.github/workflows/deploy.yml` 已经删掉了——**这一步只是停止以后的自动部署，站点本身还在线**，GitHub 会继续拿最后一次成功部署的产物对外服务。
+
+要真正下线，得去网页端操作（需要仓库的 admin 权限，命令行走不通）：
+
+> GitHub 仓库 → **Settings** → 左侧 **Pages** → **Source** 改成 **None** → Save
+
+改完 `https://yjjj11.github.io` 就会 404。
+
+**关之前先确认自己的服务器能访问了**——顺序反了就是一个真空期，什么都没有。反过来说，Pages 留着不花一分钱，也不影响新站，不急着关。
+
+几点值得知道的：
+
+- **关掉之后，旧站被搜索引擎收录的那些链接会变成 404。** 新站如果有域名，收录会慢慢被替换过去；没有域名（IP 访问）的话替换不过去，只能等旧链接淡出。在意收录的话，`https://你的域名` 上线后去百度搜索资源平台和 Google Search Console 重新提交一遍 sitemap，脚本见 `scripts/baidu-push.sh`
+- **仓库名 `yjjj11.github.io` 不用改。** 它只是仓库名，跟部署形态无关。（改仓库名会让 `git clone` 的地址变，没必要找这个麻烦）
+- **那个 workflow 文件在 git 历史里还在**，想捞回来随时可以：`git log --diff-filter=D --oneline -- .github/` 找到删它的那次提交，`git checkout <那个提交>^ -- .github/` 就恢复了。恢复之后但凡往 `main` push 一次，Pages 就会重新开始部署

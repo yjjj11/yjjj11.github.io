@@ -15,11 +15,11 @@ const { title, description } = Astro.props;
 //
 // 原因：编辑构建里详情页和列表页都是按请求渲染的，frontmatter 每个请求跑一遍，
 // 而跑服务的命令（`node ./dist/server/entry.mjs`）并不带 CONTENT_EDIT。
-// 实测 dist/server 的 BaseLayout 产物里保留着 process.env.BUILD_TARGET 的运行时读取，
+// 实测 frontmatter 里写的 process.env.X 会被原样保留进 dist/server 的产物、留到运行时求值，
 // 所以按 env 判断的话，那些 SSR 页面上的新建按钮会**凭空消失**——
 // 而这恰恰是最需要它的页面。常量在构建时就被替换成字面量，不依赖运行环境。
 //
-// 新建内容只在编辑构建里出现（CONTENT_EDIT=1），静态构建和公网服务器构建都是 false。
+// 新建内容只在编辑构建里出现（CONTENT_EDIT=1），公网服务器那份构建里是 false。
 const showNewContent = __CONTENT_EDIT__;
 ---
 

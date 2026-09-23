@@ -5,16 +5,15 @@ import node from '@astrojs/node';
 import sitemap from '@astrojs/sitemap';
 import { defineConfig, fontProviders } from 'astro/config';
 
-// 三种构建目标，共用同一份代码：
-//   默认                  → 纯静态构建（GitHub Pages），不含任何服务端代码
-//   BUILD_TARGET=server   → 启用 Node adapter 并注入 /api/chat 路由（部署到自己的服务器）
-//   BUILD_TARGET=server
-//   CONTENT_EDIT=1        → 再额外注入正文写接口、四个分区的详情页改按请求渲染（只在本机编辑时用）
-const isServer = process.env.BUILD_TARGET === 'server';
-
-// 正文编辑开关刻意与 BUILD_TARGET 分开。
-// 如果复用 BUILD_TARGET，那么把服务器部署到公网时会连带暴露写接口，
-// 任何人都能改写你的文章——这是这个功能里唯一真正危险的失误。
+// 只有一种部署形态：Node adapter + /api/chat，永远在线。
+// （2026-09-23 之前还支持一个「纯静态发 GitHub Pages」的目标，靠 BUILD_TARGET 切换；
+//  站点搬家到自己服务器之后那个目标整个删掉了，连带 __SERVER_BUILD__ 那套构建期分支。）
+//
+// 剩下一个开关，它只关乎**安全**，跟部署形态无关：
+//   CONTENT_EDIT=1 → 额外注入正文写接口、四个分区的详情页和列表页改按请求渲染（只在本机编辑时用）
+// 写接口没有任何鉴权，靠「只监听 127.0.0.1」这一条约束兜底。
+// 所以它必须是一个得显式敲上去的开关，绝不能跟着部署形态一起默认打开——
+// 那是这个功能里唯一真正危险的失误。
 const contentEdit = process.env.CONTENT_EDIT === '1';
 
 // 编辑构建里改成按请求渲染的分区（详情页）。四个分区都能改正文。
@@ -25,9 +24,7 @@ const EDITABLE_SECTIONS = ['blog', 'projects', 'solutions', 'notes'];
 // 但配置文件不能 import 它（那个模块要用 astro:config/server，在配置阶段还不存在）。改一处记得改两处。
 const CREATABLE_SECTIONS = ['blog', 'notes', 'solutions'];
 
-// 聊天 API 只在服务器构建时注入。静态构建里这个路由根本不存在，
-// 所以 /chat/ 用构建期常量 __SERVER_BUILD__ 决定渲染聊天界面还是「需要服务端部署」的说明页——
-// 那是编译期消解，不是运行时探测：前端从来没有「探测不到就隐藏」这回事。
+// 聊天 API。以前它只在 BUILD_TARGET=server 时注入，现在常驻。
 /** @type {import('astro').AstroIntegration} */
 const chatApiIntegration = {
 	name: 'chat-api',
@@ -39,13 +36,13 @@ const chatApiIntegration = {
 };
 
 // 正文在线编辑：只在 CONTENT_EDIT=1 时生效。
-// 写接口同理只在编辑构建里存在，公网服务器上这个路由根本不会被创建。
+// 不带这个开关构建时，下面三个写接口的路由根本不会被创建。
 /** @type {import('astro').AstroIntegration} */
 const contentEditIntegration = {
 	name: 'content-edit',
 	hooks: {
 		'astro:config:setup': ({ injectRoute }) => {
-			if (isServer && contentEdit) {
+			if (contentEdit) {
 				injectRoute({ pattern: '/api/content/save', entrypoint: './src/server/content-save.ts' });
 				injectRoute({
 					pattern: '/api/content/create',
@@ -60,10 +57,7 @@ const contentEditIntegration = {
 		// 而静态构建没有 adapter，会以 NoAdapterInstalled 直接失败。
 		'astro:route:setup': ({ route }) => {
 			const component = route.component?.replace(/\\/g, '/') ?? '';
-			// isServer 也要判：光敲 `CONTENT_EDIT=1 astro build` 时没有 adapter，
-			// 把页面改成按请求渲染会以 NoAdapterInstalled 让整次构建失败。
-			// npm run build:edit 两个变量都带，收紧这条不影响它。
-			if (!isServer || !contentEdit) return;
+			if (!contentEdit) return;
 
 			// 详情页：保存正文后刷新即见
 			const detail = component.match(/\/pages\/([^/]+)\/\[\.\.\.slug\]\.astro$/);
@@ -93,33 +87,35 @@ const contentEditIntegration = {
 
 // https://astro.build/config
 export default defineConfig({
-	// 服务器部署时用 SITE_URL 覆盖，例如 SITE_URL=http://1.2.3.4:4321
-	site: process.env.SITE_URL || 'https://yjjj11.github.io',
-	...(isServer && { adapter: node({ mode: 'standalone' }) }),
+	// 部署时必须显式传 SITE_URL（例如 SITE_URL=https://你的域名），它决定 canonical、
+	// RSS 和 sitemap 里的绝对地址。
+	//
+	// 兜底值是 localhost 而不是线上域名：万一忘了传，产物里写的是一眼就能看出不对的
+	// http://localhost:3000，而不是一个**看起来很正常**的旧站地址——后者会被搜索引擎
+	// 静默收录，等发现时已经错了很久。
+	site: process.env.SITE_URL || 'http://localhost:3000',
+	adapter: node({ mode: 'standalone' }),
 	// 把「这是不是编辑构建」做成一个**构建期字面量**，替换进所有产物。
 	//
 	// 为什么不能直接读 process.env（页面里 `process.env.CONTENT_EDIT === '1'`）：SSR 页面
 	// 的 frontmatter 是**每个请求**跑一遍的，而跑服务的命令（`node ./dist/server/entry.mjs`）
-	// 并不带 BUILD_TARGET / CONTENT_EDIT。实测 dist/server 的 BaseLayout chunk 里
-	// 保留着 process.env.BUILD_TARGET 的运行时读取——也就是说按 env 判断的话，
-	// 编辑构建里那几个 SSR 详情页上的悬浮按钮和聊天窗**都会凭空消失**。
+	// 并不带 CONTENT_EDIT。实测 dist/server 的 BaseLayout chunk 里保留着 process.env 的
+	// 运行时读取——也就是说按 env 判断的话，编辑构建里那几个 SSR 详情页上的悬浮按钮
+	// **会凭空消失**。
 	//
-	// define 成字面量还带来第二个好处：静态构建里它是 false，
+	// define 成字面量还带来第二个好处：非编辑构建里它是 false，
 	// `if (__CONTENT_EDIT__) { … await import('…/content-index') }` 会被静态消除，
-	// node:fs 那套磁盘扫描代码根本不会进静态产物。
+	// node:fs 那套磁盘扫描代码根本不会进产物。
 	vite: {
 		define: {
 			__CONTENT_EDIT__: JSON.stringify(contentEdit),
-			__SERVER_BUILD__: JSON.stringify(isServer),
 		},
 	},
 	integrations: [
 		mdx(),
-		// 静态版（GitHub Pages）的 /chat/ 只是一张「需要服务端部署」的说明页，别让搜索引擎收录，
-		// 也别被 scripts/baidu-push.sh 推上去；服务器版它是真功能页，照常收录。
-		// filter 收到的是完整绝对 URL，尾斜杠有没有取决于插件配置，所以正则里写成可选的。
-		sitemap({ filter: (page) => isServer || !/\/chat\/?$/.test(page) }),
-		...(isServer ? [chatApiIntegration] : []),
+		// /chat/ 现在是真功能页，照常收录（以前静态构建的那版说明页要排除在外，现在没这回事了）
+		sitemap(),
+		chatApiIntegration,
 		contentEditIntegration,
 	],
 	fonts: [
