@@ -45,4 +45,17 @@ const solutions = defineCollection({
 	}),
 });
 
-export const collections = { blog, projects, solutions };
+// 笔记页：复习笔记（每篇一个 md，正文写知识点整理）
+const notes = defineCollection({
+	loader: glob({ base: './src/content/notes', pattern: '**/*.{md,mdx}' }),
+	schema: z.object({
+		title: z.string(),
+		description: z.string(),
+		category: z.string(),
+		tags: z.array(z.string()).default([]),
+		pubDate: z.coerce.date(),
+		updatedDate: z.coerce.date().optional(),
+	}),
+});
+
+export const collections = { blog, projects, solutions, notes };

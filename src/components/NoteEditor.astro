@@ -1,0 +1,130 @@
+---
+// 笔记正文编辑器。只在 NOTES_EDIT=1 的构建里会被渲染出来（见 pages/notes/[...slug].astro），
+// 静态构建和公网服务器构建都不会出现。
+//
+// 刻意不写 <style> 块：组件里的样式会被打进全站 CSS chunk，即使组件根本不渲染。
+// 这里全部复用 global.css 里已有的 #edit-form / .form-actions / #msg / .chip 皮肤。
+interface Props {
+	id: string;
+	body: string;
+}
+
+const { id, body } = Astro.props;
+---
+
+<div class="note-edit-bar">
+	<button type="button" class="chip" id="note-edit-toggle">编辑正文</button>
+</div>
+
+<!-- 正文放在 data 属性里：Astro 会转义引号和 &，所以正文里含 </textarea> 之类的片段也不会截断 HTML -->
+<div id="note-edit-panel" data-note-id={id} data-note-body={body} hidden>
+	<form id="edit-form">
+		<label for="note-body-input">正文（Markdown）</label>
+		<textarea id="note-body-input" rows="24" spellcheck="false"></textarea>
+		<div class="form-actions">
+			<button type="submit" class="btn" id="note-save">保存</button>
+			<button type="button" class="btn btn-ghost" id="note-cancel">取消</button>
+			<span id="msg" role="status"></span>
+		</div>
+	</form>
+</div>
+
+<script is:inline>
+	(function () {
+		var toggle = document.getElementById('note-edit-toggle');
+		var panel = document.getElementById('note-edit-panel');
+		var view = document.getElementById('note-body-view');
+		if (!toggle || !panel || !view) return;
+
+		var form = document.getElementById('edit-form');
+		var input = document.getElementById('note-body-input');
+		var msg = document.getElementById('msg');
+		var saveBtn = document.getElementById('note-save');
+		var cancelBtn = document.getElementById('note-cancel');
+
+		var noteId = panel.dataset.noteId || '';
+		var original = panel.dataset.noteBody || '';
+		input.value = original;
+
+		function setMsg(text, isError) {
+			msg.textContent = text || '';
+			msg.className = isError ? 'error' : 'loading';
+		}
+
+		function isOpen() {
+			return !panel.hasAttribute('hidden');
+		}
+
+		function open() {
+			panel.removeAttribute('hidden');
+			view.setAttribute('hidden', '');
+			toggle.textContent = '取消编辑';
+			input.focus();
+		}
+
+		function close() {
+			panel.setAttribute('hidden', '');
+			view.removeAttribute('hidden');
+			toggle.textContent = '编辑正文';
+			setMsg('');
+		}
+
+		toggle.addEventListener('click', function () {
+			if (isOpen()) close();
+			else open();
+		});
+
+		cancelBtn.addEventListener('click', function () {
+			input.value = original;
+			close();
+		});
+
+		form.addEventListener('submit', function (e) {
+			e.preventDefault();
+			if (input.value === original) {
+				setMsg('没有改动', false);
+				return;
+			}
+			setMsg('保存中…', false);
+			saveBtn.disabled = true;
+
+			fetch('/api/notes/save', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ id: noteId, body: input.value }),
+			})
+				.then(function (res) {
+					return res
+						.json()
+						.catch(function () {
+							return {};
+						})
+						.then(function (data) {
+							return { ok: res.ok, status: res.status, data: data };
+						});
+				})
+				.then(function (r) {
+					if (!r.ok) {
+						setMsg(r.data.error || '保存失败（' + r.status + '）', true);
+						saveBtn.disabled = false;
+						return;
+					}
+					original = input.value;
+					setMsg('已保存，正在刷新…', false);
+					location.reload();
+				})
+				.catch(function () {
+					setMsg('网络异常，保存失败', true);
+					saveBtn.disabled = false;
+				});
+		});
+
+		// 有未保存的改动时离开页面，浏览器会拦一下
+		window.addEventListener('beforeunload', function (e) {
+			if (isOpen() && input.value !== original) {
+				e.preventDefault();
+				e.returnValue = '';
+			}
+		});
+	})();
+</script>

@@ -1001,6 +1001,10 @@ td {
 }
 #msg {
 	margin-top: 12px;
+	color: rgb(var(--gray));
+}
+/* id 选择器优先级高于 .error，所以错误态必须写成 #msg.error 才盖得住 */
+#msg.error {
 	color: var(--red);
 }
 .error {
@@ -1009,6 +1013,21 @@ td {
 .loading,
 .empty {
 	color: rgb(var(--gray));
+}
+
+/* 笔记正文编辑器（只在 NOTES_EDIT=1 的构建里渲染出来） */
+.note-edit-bar {
+	display: flex;
+	justify-content: flex-end;
+	max-width: 44rem;
+	margin: 0 auto 1.2em;
+}
+#note-edit-panel textarea {
+	min-height: 22rem;
+	font-family: var(--mono);
+	font-size: 0.86em;
+	line-height: 1.6;
+	resize: vertical;
 }
 
 /* ===== 辅助 ===== */
