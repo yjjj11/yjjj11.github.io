@@ -2,6 +2,17 @@
 import '../styles/global.css';
 import { Font } from 'astro:assets';
 import { SITE_TITLE, SITE_DESCRIPTION } from '../consts';
+
+// 「按任意键」之后去哪儿：服务器构建进整页对话，静态构建（GitHub Pages）
+// 产物里没有 /api/chat，所以退回现在的首页。
+//
+// 必须在 frontmatter 里算、再顺着 data- 属性传下去：下面那段是 <script is:inline>，
+// 内联脚本不过打包器，既吃不到 vite.define 的 __SERVER_BUILD__，也不会把 {enterHref}
+// 这类插值求值（会原样输出成语法错误）。挂在 body 上也顺带可 grep、可断言。
+const enterHref = __SERVER_BUILD__ ? '/chat/' : '/home/';
+const enterHint = __SERVER_BUILD__
+	? '按任意键进入对话 · press any key to chat'
+	: '按任意键进入首页 · press any key to enter';
 ---
 <!doctype html>
 <html lang="zh-CN">
@@ -14,7 +25,7 @@ import { SITE_TITLE, SITE_DESCRIPTION } from '../consts';
 		<meta name="description" content={SITE_DESCRIPTION} />
 		<Font cssVariable="--font-atkinson" preload />
 	</head>
-	<body class="splash">
+	<body class="splash" data-enter={enterHref}>
 		<!-- 终端风动态背景 -->
 		<div class="splash-bg" aria-hidden="true">
 			<div class="splash-grid"></div>
@@ -55,9 +66,7 @@ import { SITE_TITLE, SITE_DESCRIPTION } from '../consts';
 				{SITE_DESCRIPTION}
 			</p>
 
-			<p class="splash-hint" id="splash-hint" aria-hidden="true">
-				按任意键进入首页 · press any key to enter
-			</p>
+			<p class="splash-hint" id="splash-hint" aria-hidden="true">{enterHint}</p>
 
 			<div class="splash-marquee" aria-hidden="true">
 				<div class="mq-track">
@@ -113,9 +122,10 @@ import { SITE_TITLE, SITE_DESCRIPTION } from '../consts';
 			};
 			setTimeout(type, 700);
 
-			// —— 任意键 / 点击 / 触摸 → 进入首页 ——
+			// —— 任意键 / 点击 / 触摸 → 进对话（服务器版）或首页（静态版）——
+			// 目标由 frontmatter 按构建期常量算好，写在 body 的 data-enter 上
 			const enter = () => {
-				window.location.href = '/home/';
+				window.location.href = document.body.dataset.enter || '/home/';
 			};
 			document.addEventListener('keydown', enter, { once: true });
 			document.addEventListener('click', enter, { once: true });

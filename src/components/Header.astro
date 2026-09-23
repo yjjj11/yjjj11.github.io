@@ -1,6 +1,24 @@
 ---
 import { SITE_TITLE } from '../consts';
 import HeaderLink from './HeaderLink.astro';
+
+interface Props {
+	/**
+	 * full：普通页面，「资源 + 聊天 + ☰ 抽屉」；
+	 * min：聊天页，只有「资源」一项（点它回首页，那里才是四个栏目分类的入口）。
+	 */
+	variant?: 'full' | 'min';
+}
+const { variant = 'full' } = Astro.props;
+
+// 抽屉里的栏目。首页刻意不在里面——顶栏的「资源」就是回它的入口。
+const DRAWER = [
+	{ href: '/blog/', label: '文章' },
+	{ href: '/projects/', label: '项目' },
+	{ href: '/solutions/', label: '问题解决' },
+	{ href: '/notes/', label: '笔记' },
+	{ href: '/about/', label: '关于' },
+];
 ---
 
 <header>
@@ -9,15 +27,114 @@ import HeaderLink from './HeaderLink.astro';
 			<a href="/home/"><span class="chev">&gt;_</span>{SITE_TITLE}</a>
 		</h2>
 		<div class="internal-links">
-			<HeaderLink href="/home/">首页</HeaderLink>
-			<HeaderLink href="/blog/">文章</HeaderLink>
-			<HeaderLink href="/projects/">项目</HeaderLink>
-			<HeaderLink href="/solutions/">问题解决</HeaderLink>
-			<HeaderLink href="/notes/">笔记</HeaderLink>
-			<HeaderLink href="/about/">关于</HeaderLink>
+			<HeaderLink href="/home/">资源</HeaderLink>
+			{
+				variant === 'full' && (
+					<>
+						<HeaderLink href="/chat/">聊天</HeaderLink>
+						<button
+							type="button"
+							class="nav-toggle"
+							id="nav-toggle"
+							aria-label="打开栏目导航"
+							aria-expanded="false"
+							aria-controls="nav-drawer">
+							☰
+						</button>
+					</>
+				)
+			}
 		</div>
 	</nav>
 </header>
+
+<!--
+	抽屉和遮罩必须渲染在 </header> **外面**：header 上有 backdrop-filter，
+	而 backdrop-filter 会成为 position: fixed 后代的包含块——写在里面的话
+	抽屉会相对 header 那个窄条定位，而不是相对视口。
+-->
+{
+	variant === 'full' && (
+		<>
+			<div class="nav-scrim" id="nav-scrim" hidden />
+			<aside class="nav-drawer" id="nav-drawer" hidden aria-label="栏目导航">
+				<div class="drawer-head">
+					<span class="drawer-title">// 栏目</span>
+					<button type="button" class="drawer-close" id="nav-close" aria-label="关闭">
+						✕
+					</button>
+				</div>
+				<nav class="drawer-nav">
+					{DRAWER.map((l) => (
+						<HeaderLink href={l.href} class="drawer-link">
+							{l.label}
+						</HeaderLink>
+					))}
+				</nav>
+			</aside>
+
+			<script is:inline>
+				(function () {
+					// 抽屉：点 ☰ 开关、点遮罩关、Esc 关。
+					//
+					// 用 is:inline 而不是打包版 <script>：一来和 BodyEditor / NewContent 保持一致，
+					// 二来 jsdom 不会执行 <script type="module" src=…>，只有内联脚本才能被
+					// /tmp/jstest 那套「真跑真点」的验证覆盖到。代价是不经打包器，
+					// 所以这里只能写浏览器直接能吃的 JS。
+					function init() {
+						var toggle = document.getElementById('nav-toggle');
+						var drawer = document.getElementById('nav-drawer');
+						var scrim = document.getElementById('nav-scrim');
+						var closeBtn = document.getElementById('nav-close');
+						if (!toggle || !drawer || !scrim) return;
+
+						function isOpen() {
+							return !drawer.hasAttribute('hidden');
+						}
+
+						function open() {
+							drawer.removeAttribute('hidden');
+							scrim.removeAttribute('hidden');
+							toggle.setAttribute('aria-expanded', 'true');
+							// 用行内样式而不是 class：Header 的 <style> 是 scoped 的，
+							// 里面写 body{…} 会编译成 body[data-astro-cid-*]，
+							// 而 body 上并没有这个属性，选不中。
+							document.body.style.overflow = 'hidden';
+							if (closeBtn) closeBtn.focus();
+						}
+
+						function shut() {
+							drawer.setAttribute('hidden', '');
+							scrim.setAttribute('hidden', '');
+							toggle.setAttribute('aria-expanded', 'false');
+							document.body.style.overflow = '';
+							toggle.focus();
+						}
+
+						toggle.addEventListener('click', function () {
+							if (isOpen()) shut();
+							else open();
+						});
+						scrim.addEventListener('click', shut);
+						if (closeBtn) closeBtn.addEventListener('click', shut);
+						document.addEventListener('keydown', function (e) {
+							if (e.key === 'Escape' && isOpen()) shut();
+						});
+					}
+
+					// 脚本就写在抽屉 markup 后面，元素一定已经在了；和 NewContent 一样
+					// 留一道 readyState 守卫，免得日后把它挪到前面去。
+					if (document.readyState === 'loading') {
+						document.addEventListener('DOMContentLoaded', init);
+					} else {
+						init();
+					}
+				})();
+			</script>
+		</>
+	)
+}
+
 <style>
 	header {
 		position: sticky;
@@ -60,8 +177,136 @@ import HeaderLink from './HeaderLink.astro';
 	}
 	.internal-links {
 		display: flex;
+		align-items: center;
 		gap: 0.4em;
 	}
+
+	/* —— ☰ —— */
+	.nav-toggle {
+		margin-left: 0.15em;
+		padding: 0.5em 0.45em;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		color: rgb(var(--gray-dark));
+		font-family: var(--mono);
+		font-size: 1.1em;
+		line-height: 1;
+		cursor: pointer;
+		transition:
+			color var(--duration-fast) ease,
+			border-color var(--duration-fast) ease;
+	}
+	.nav-toggle:hover,
+	.nav-toggle[aria-expanded='true'] {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+
+	/* —— 抽屉（☰ 打开）——
+	   z-index 要压过 header(50)、阅读进度条(100) 和两个悬浮按钮(300)。 */
+	.nav-scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 340;
+		background: rgba(0, 0, 0, 0.5);
+		animation: scrim-in var(--duration-base) ease both;
+	}
+	.nav-drawer {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 350;
+		display: flex;
+		flex-direction: column;
+		width: min(280px, 78vw);
+		background: var(--bg-panel);
+		border-right: 1px solid var(--border);
+		box-shadow: var(--shadow-lg);
+		/* 用 keyframes 而不是 transition：元素平时是 [hidden]（display:none），
+		   display 变化不会触发 transition，但会重新播放 animation。 */
+		animation: drawer-in var(--duration-base) var(--ease-out-expo) both;
+	}
+	/* display:flex 会盖掉 [hidden] 自带的 display:none，必须显式写回来
+	   （.chat-keypanel[hidden] 和 .new-panel[hidden] 都踩过这个坑）。 */
+	.nav-drawer[hidden],
+	.nav-scrim[hidden] {
+		display: none;
+	}
+	@keyframes drawer-in {
+		from {
+			transform: translateX(-100%);
+		}
+		to {
+			transform: none;
+		}
+	}
+	@keyframes scrim-in {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	.drawer-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0.75em 0.8em 0.75em 1.1em;
+		border-bottom: 1px solid var(--border);
+	}
+	.drawer-title {
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		color: rgb(var(--gray));
+	}
+	.drawer-close {
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 5px;
+		color: rgb(var(--gray));
+		font-family: var(--mono);
+		font-size: 0.75rem;
+		line-height: 1;
+		padding: 0.4em 0.45em;
+		cursor: pointer;
+		transition:
+			color var(--duration-fast) ease,
+			border-color var(--duration-fast) ease;
+	}
+	.drawer-close:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+
+	.drawer-nav {
+		display: flex;
+		flex-direction: column;
+		padding: 0.4em 0;
+		overflow-y: auto;
+	}
+	/* 抽屉里的栏目：把 HeaderLink 那套横向样式掰成竖向。
+	   高亮（.active 类）仍然由 HeaderLink 自己算，这里只管摆放。
+	   能跨组件命中是因为 Astro 会把父组件的 scope 也打到子组件根元素上
+	   （实测 /home/ 里那个 <a> 同时带 HeaderLink 和 Header 两个 data-astro-cid）。 */
+	.drawer-link {
+		display: block;
+		padding: 0.7em 1.1em;
+		border-left: 2px solid transparent;
+		color: rgb(var(--gray-dark));
+	}
+	/* 去掉横向导航那条下划线，换成左侧竖条 */
+	.drawer-link::after {
+		content: none;
+	}
+	.drawer-link.active {
+		border-left-color: var(--accent);
+		background: var(--accent-soft);
+	}
+
 	@media (max-width: 720px) {
 		nav {
 			padding: 0 0.8em;

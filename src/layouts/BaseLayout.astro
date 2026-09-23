@@ -1,8 +1,8 @@
 ---
 import BaseHead from '../components/BaseHead.astro';
-import ChatWidget from '../components/ChatWidget.astro';
 import Footer from '../components/Footer.astro';
 import Header from '../components/Header.astro';
+import NewContent from '../components/NewContent.astro';
 
 interface Props {
 	title: string;
@@ -11,9 +11,16 @@ interface Props {
 
 const { title, description } = Astro.props;
 
-// 只有服务端构建（BUILD_TARGET=server，即部署到自己的服务器）才输出聊天窗。
-// 静态构建（GitHub Pages）里这段为 false，页面中不会有任何聊天相关代码。
-const showChat = process.env.BUILD_TARGET === 'server';
+// 这个开关用的是 astro.config.mjs 里定义的**构建期常量**，不是 process.env。
+//
+// 原因：编辑构建里详情页和列表页都是按请求渲染的，frontmatter 每个请求跑一遍，
+// 而跑服务的命令（`node ./dist/server/entry.mjs`）并不带 CONTENT_EDIT。
+// 实测 dist/server 的 BaseLayout 产物里保留着 process.env.BUILD_TARGET 的运行时读取，
+// 所以按 env 判断的话，那些 SSR 页面上的新建按钮会**凭空消失**——
+// 而这恰恰是最需要它的页面。常量在构建时就被替换成字面量，不依赖运行环境。
+//
+// 新建内容只在编辑构建里出现（CONTENT_EDIT=1），静态构建和公网服务器构建都是 false。
+const showNewContent = __CONTENT_EDIT__;
 ---
 
 <!doctype html>
@@ -30,7 +37,7 @@ const showChat = process.env.BUILD_TARGET === 'server';
 			<slot />
 		</main>
 		<Footer />
-		{showChat && <ChatWidget />}
+		{showNewContent && <NewContent />}
 	</body>
 </html>
 

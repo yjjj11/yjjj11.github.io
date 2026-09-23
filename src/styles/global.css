@@ -991,14 +991,21 @@ td {
 	justify-content: center;
 }
 
-/* ===== 表单 / 提示 ===== */
-#edit-form label {
+/* ===== 表单 / 提示 =====
+   同一套皮肤挂了两个钩子：BodyEditor 用 id（#edit-form / #msg，详情页上每页只有一个），
+   全局的「新建内容」面板用 class（.edit-form / .form-msg）——它是悬浮的，会和详情页上的
+   编辑器同页共存，共用 id 会重复、getElementById 会取错元素。两套选择器要保持同步。 */
+#edit-form label,
+.edit-form label {
 	display: block;
 	margin: 16px 0 6px;
 	font-weight: 600;
 }
 #edit-form input[type="text"],
-#edit-form textarea {
+#edit-form textarea,
+.edit-form input[type="text"],
+.edit-form textarea,
+.edit-form select {
 	width: 100%;
 	margin-top: 6px;
 	padding: 10px 12px;
@@ -1010,8 +1017,23 @@ td {
 	font-family: inherit;
 	transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
+/* 全站只有这一个下拉框（新建面板里选归档分区）。不加样式的话，深色主题上
+   会突兀地出现一个系统默认的白底控件。appearance: none 之后自己画一个箭头。
+   放在共享规则之后：优先级相同（0,1,1），靠后来居上盖掉上面的 background: var(--bg)。 */
+.edit-form select {
+	appearance: none;
+	cursor: pointer;
+	padding-right: 2.2em;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%23949ca5' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 0.8em center;
+	background-size: 12px 8px;
+}
 #edit-form input:focus,
-#edit-form textarea:focus {
+#edit-form textarea:focus,
+.edit-form input:focus,
+.edit-form textarea:focus,
+.edit-form select:focus {
 	outline: none;
 	border-color: var(--accent);
 	box-shadow: 0 0 0 3px rgba(227, 179, 65, 0.15);
@@ -1022,12 +1044,14 @@ td {
 	gap: 10px;
 	align-items: center;
 }
-#msg {
+#msg,
+.form-msg {
 	margin-top: 12px;
 	color: rgb(var(--gray));
 }
-/* id 选择器优先级高于 .error，所以错误态必须写成 #msg.error 才盖得住 */
-#msg.error {
+/* 单单一个 .error（0,1,0）压不住 .form-msg（0,1,0），所以错误态得挂两层的复合选择器才盖得住 */
+#msg.error,
+.form-msg.error {
 	color: var(--red);
 }
 .error {
@@ -1051,6 +1075,122 @@ td {
 	font-size: 0.86em;
 	line-height: 1.6;
 	resize: vertical;
+}
+
+/* ===== 新建内容（只在 CONTENT_EDIT=1 的构建里渲染出来） =====
+   样式必须写在 global.css：组件里的 <style> 会被打进全站 CSS chunk，
+   即使组件根本不渲染也照样泄漏（早先那个悬浮聊天窗就是这么漏的）。
+   这批规则虽然也一样进全站 chunk，但至少不会被误当成「只在编辑构建生效」的东西。 */
+.new-fab {
+	position: fixed;
+	/* 放左下角：和导航抽屉（左侧滑出，z-index 350）不抢位置，
+	   也不挡右下角——那儿现在没有东西了 */
+	left: 1.2em;
+	bottom: 1.2em;
+	z-index: 300;
+	width: 48px;
+	height: 48px;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+	color: #0d1117;
+	border: 1px solid rgba(0, 0, 0, 0.25);
+	border-radius: 50%;
+	font-size: 1.6em;
+	font-weight: 700;
+	line-height: 1;
+	cursor: pointer;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+	transition:
+		transform var(--duration-fast) ease,
+		filter var(--duration-fast) ease;
+}
+.new-fab:hover {
+	transform: translateY(-2px);
+	filter: brightness(1.06);
+}
+.new-fab:active {
+	transform: translateY(0) scale(0.96);
+}
+
+.new-panel {
+	position: fixed;
+	left: 1.2em;
+	/* 浮在按钮正上方：按钮 48px + 上下各留一点 */
+	bottom: calc(1.2em + 48px + 0.7em);
+	z-index: 310;
+	width: min(560px, calc(100vw - 2.4em));
+	max-height: min(78vh, 720px);
+	overflow-y: auto;
+	padding: 1.1em 1.2em 1.3em;
+	background: var(--bg-panel);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	box-shadow: var(--shadow-lg);
+}
+/* 默认样式里 .new-panel 的 display 没被改过，hidden 属性自带的 display: none 有效；
+   这条只是明写一遍，防止日后往这里加 display 时把 hidden 顶掉（抽屉和密钥面板都踩过） */
+.new-panel[hidden] {
+	display: none;
+}
+
+.new-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 4px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--border);
+	color: var(--accent);
+	font-size: 0.95em;
+	letter-spacing: 0.02em;
+}
+.new-close {
+	background: none;
+	border: 0;
+	padding: 0 4px;
+	color: rgb(var(--gray));
+	font-size: 1.3em;
+	line-height: 1;
+	cursor: pointer;
+}
+.new-close:hover {
+	color: var(--accent);
+}
+
+.new-hint {
+	margin: 6px 0 0;
+	color: rgb(var(--gray));
+	font-size: 0.82em;
+	word-break: break-all;
+}
+
+.new-panel textarea {
+	min-height: 14rem;
+	font-family: var(--mono);
+	font-size: 0.86em;
+	line-height: 1.6;
+	resize: vertical;
+}
+.new-panel #new-description {
+	min-height: 3.4rem;
+	font-family: inherit;
+	font-size: 0.95em;
+}
+
+@media (max-width: 560px) {
+	.new-fab {
+		left: 0.9em;
+		bottom: 0.9em;
+	}
+	.new-panel {
+		left: 0.9em;
+		bottom: calc(0.9em + 48px + 0.6em);
+		width: calc(100vw - 1.8em);
+		max-height: 82vh;
+	}
 }
 
 /* ===== 辅助 ===== */

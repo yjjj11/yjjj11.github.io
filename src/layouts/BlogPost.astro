@@ -2,10 +2,10 @@
 import { Image } from 'astro:assets';
 import type { CollectionEntry } from 'astro:content';
 import BaseHead from '../components/BaseHead.astro';
-import ChatWidget from '../components/ChatWidget.astro';
 import Footer from '../components/Footer.astro';
 import FormattedDate from '../components/FormattedDate.astro';
 import Header from '../components/Header.astro';
+import NewContent from '../components/NewContent.astro';
 
 type Props = CollectionEntry<'blog'>['data'];
 
@@ -13,8 +13,10 @@ const { title, description, pubDate, updatedDate, heroImage } = Astro.props;
 const category = Astro.props.category;
 const tags = Astro.props.tags ?? [];
 
-// 和 BaseLayout 保持一致：只有服务端构建才输出聊天窗
-const showChat = process.env.BUILD_TARGET === 'server';
+// 和 BaseLayout 保持一致。这是**构建期常量**（见 astro.config.mjs 的 vite.define），
+// 不能写 process.env：它不会被打包器内联，而本机带编辑开关跑服务时环境里未必有这些变量，
+// 按请求渲染的页面会一律判成 false。
+const showNewContent = __CONTENT_EDIT__;
 ---
 
 <html lang="zh-CN">
@@ -75,6 +77,6 @@ const showChat = process.env.BUILD_TARGET === 'server';
 			</article>
 		</main>
 		<Footer />
-		{showChat && <ChatWidget />}
+		{showNewContent && <NewContent />}
 	</body>
 </html>

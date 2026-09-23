@@ -5,7 +5,7 @@
 | 构建命令 | 产物 | 用途 |
 | --- | --- | --- |
 | `npm run build` | `dist/` 纯静态 HTML | GitHub Pages（无聊天功能） |
-| `npm run build:server` | `dist/client/` + `dist/server/` | 自己的服务器（带 `/api/chat` 和悬浮聊天窗） |
+| `npm run build:server` | `dist/client/` + `dist/server/` | 自己的服务器（带 `/api/chat` 和整页聊天 `/chat/`） |
 
 ---
 
@@ -63,7 +63,7 @@ SITE_URL=http://你的服务器IP:3000 npm run build:server
 PORT=3000 HOST=0.0.0.0 node ./dist/server/entry.mjs
 ```
 
-浏览器打开 `http://你的服务器IP:3000/home/`，右下角应该出现 `>_` 悬浮按钮，点开就能聊天。
+浏览器打开 `http://你的服务器IP:3000/chat/` 就能聊天；从首页 `http://你的服务器IP:3000/` 按任意键也会进到这里。
 
 > `SITE_URL` 决定 sitemap 和 RSS 里的绝对地址，换成你自己的地址即可；以后有域名了改成 `https://你的域名` 再重新构建。
 
@@ -127,12 +127,13 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 打开页面没有悬浮聊天按钮 | 用的是静态构建（`npm run build`）；服务器上必须用 `npm run build:server` |
+| 打开 `/chat/` 只有一段说明、没有输入框 | 用的是静态构建（`npm run build`）；服务器上必须用 `npm run build:server`（静态产物里没有 `/api/chat`，页面会在构建期就退化成说明页） |
+| 顶栏没有「聊天」入口 | 同上，静态构建里那个链接指向的就是说明页 |
 | 聊天报"服务端未配置密钥" | `.env` 里 `DEEPSEEK_API_KEY` 没填，或 systemd 的 `WorkingDirectory` 不是 `/srv/blog` |
 | 聊天报 502 | 服务器连不上 `api.deepseek.com`，检查出网/防火墙 |
 | 改 `.env` 不生效 | 重启服务：`systemctl restart blog` |
 | 想换模型 | `.env` 里改 `DEEPSEEK_MODEL=deepseek-v4-pro`（更强、更贵） |
-| 聊天记录 | 存在访客浏览器 localStorage（key `zyjs-chat-history`），服务端不保存任何对话 |
+| 聊天记录 | 存在访客浏览器 localStorage（key `zyjs-chat-history`），服务端不保存任何对话；换到整页聊天页后仍然沿用同一个 key，旧记录会接上 |
 
 ## 八、这个功能里密钥的安全性
 
@@ -141,9 +142,12 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 - 访客如果填了自己的 key，只会存在**自己的** localStorage 里，请求时随 body 传给服务端用一次，不落库
 - 服务端只透传白名单字段（role / content，单条截断 8000 字符、最多 50 条），防止被当成任意参数的代理滥用
 
-## 九、在线编辑正文（只在本机用）
+## 九、在线写内容（只在本机用）
 
-四个分区（文章 `/blog`、项目 `/projects`、问题解决 `/solutions`、笔记 `/notes`）的详情页都可以带一个正文编辑器：点「编辑正文」，改完保存，页面刷一下就能看到新的渲染结果，不用重新构建。这个功能**只在本机跑**。
+本机编辑构建里有两个功能，都得用 `npm run build:edit` 跑起来：
+
+1. **改已有的正文**——四个分区（文章 `/blog`、项目 `/projects`、问题解决 `/solutions`、笔记 `/notes`）的详情页上点「编辑正文」，改完保存，页面刷一下就能看到新的渲染结果。
+2. **新建内容**——任意页面左下角有个「＋」悬浮按钮，点开选归档到文章 / 笔记 / 问题解决，当场写完点创建，会直接跳到新内容的详情页；列表页和首页也立刻能看到它。
 
 ```bash
 cd /root/code/blog
@@ -151,11 +155,11 @@ npm run build:edit                                  # = BUILD_TARGET=server CONT
 PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 ```
 
-打开 `http://127.0.0.1:3000/notes/computer-organization-processes/` 就能看到。
+打开 `http://127.0.0.1:3000/notes/computer-organization-concepts/` 就能看到（左下角那个「＋」是所有页面都有的）。
 
 ### 为什么服务器上绝对不能开
 
-`build:edit` 会注入 `POST /api/content/save`，**这个接口没有任何鉴权**——谁能访问到它，谁就能改写你磁盘上的 `.md` 文件。它靠的是「只监听 127.0.0.1、永不暴露」这一条约束，不是靠密码。
+`build:edit` 会注入 `POST /api/content/save` 和 `POST /api/content/create`，**这两个接口没有任何鉴权**——谁能访问到它们，谁就能改写、新增你磁盘上的 `.md` 文件。它们靠的是「只监听 127.0.0.1、永不暴露」这一条约束，不是靠密码。
 
 - 服务器上永远只用 `npm run build:server`（不带 `CONTENT_EDIT`），带上了写接口就会跟着上线
 - 本机跑也别用 `HOST=0.0.0.0`，那会让同一个 Wi-Fi 下的其他设备也能改你的内容
@@ -165,31 +169,53 @@ PORT=3000 HOST=127.0.0.1 node ./dist/server/entry.mjs
 
 三种构建形态对照：
 
-| 命令 | 四个分区的详情页 | `/api/content/save` | 编辑器按钮 | 聊天窗 |
-| --- | --- | --- | --- | --- |
-| `npm run build`（Pages） | 预渲染 | 不存在 | 无 | 无 |
-| `npm run build:server`（公网） | 预渲染 | 不存在 | 无 | 有 |
-| `npm run build:edit`（本机） | 按请求渲染 | 存在 | 有 | 有 |
+| 命令 | 详情页 | 列表页 + 首页 | `/api/content/save` | `/api/content/create` | 编辑 / 新建按钮 | `/chat/` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `npm run build`（Pages） | 预渲染 | 预渲染 | 不存在 | 不存在 | 无 | 说明页（无聊天功能） |
+| `npm run build:server`（公网） | 预渲染 | 预渲染 | 不存在 | 不存在 | 无 | 整页聊天 |
+| `npm run build:edit`（本机） | 按请求渲染 | 按请求渲染 | 存在 | 存在 | 有 | 整页聊天 |
 
-写接口的请求体是 `{ collection, id, body }`：
+聊天页也是**构建期**分流的：静态构建里 `/chat/` 那支分支连同它的脚本一起不输出，所以静态产物里既没有聊天 DOM 也没有聊天 JS，不靠运行时探测。顶栏的「聊天」入口两种构建都有，静态版点进去就是那张说明页（不想暴露的话把 `Header.astro` 里那个 `HeaderLink` 包一层 `__SERVER_BUILD__` 即可）。
+
+编辑构建里**列表页和首页为什么也得改成按请求渲染**：内容层（`getCollection`）是构建期固化的快照，服务端跑起来之后读的还是构建那一刻的数据。这些页面直接扫 `src/content/` 目录（`src/server/content-index.ts`），新建的文件才能立刻出现在列表里、点得进去。
+
+> 编辑构建里的 `/rss.xml` 仍然是构建期快照，不随新建更新——本地编辑没有订阅者，不值得再为它加一条 SSR 规则。
+
+#### 改正文：`POST /api/content/save`
+
+请求体 `{ collection, id, body }`：
 
 - `collection` 必须是 `blog` / `projects` / `solutions` / `notes` 之一，**目录路径只从这张白名单推导**，绝不拿请求里的字符串拼路径；不在白名单里直接 400
 - `id` 是 slug 化过的（`TCP 三次握手.md` → `tcp-三次握手`），**且只在所属集合内唯一**——`hello-world` 可能同时是文章和项目的 slug，所以要带上 `collection` 才能定位到唯一一个文件
-- 服务端用内容层反查真实路径，再把结果限定在该集合的目录内：编造的 `id` 在集合里查不到（404），越界路径一律 400
+- 服务端用磁盘索引反查真实路径，再把结果限定在该集合的目录内：编造的 `id` 在集合里查不到（404），越界路径一律 400
+
+#### 新建：`POST /api/content/create`
+
+请求体 `{ collection, title, slug, description, category, tags, body }`：
+
+- `collection` 只能是 `blog` / `notes` / `solutions`。**没有 `projects`**——项目页必填 `github` 链接和难度星级，手机上填不动，所以压根不给建
+- `slug` 就是文件名，也就是网址后半段。留空会按标题生成（中文标题会原样变成中文文件名，URL 会百分号编码，能用只是长）。字符集限定为「小写字母 / 数字 / 连字符 / 汉字」，不能以连字符开头结尾、不能连续。**卡这么死是为了让文件名主干恒等于内容 id**：内容层用 `github-slugger` 归一化文件名，一旦放进来大写、空格、点、下划线，id 就不再等于文件名——文件确实写得进去，但访问不到、也编辑不了，而且全程不报错
+- 字段上限：标题 200 字、描述 500 字、分类 50 字、标签 20 个（单个 30 字）、正文 512 KB
+- 同名文件已存在返回 **409**，原文件一个字节都不动（用 `open(path, 'wx')` 独占创建，靠文件系统本身保证「绝不覆盖」，不是先查后写）
+- 建文件之前会先试渲染一遍正文、再把生成的 frontmatter 用真正的解析器回读自检一遍，任何一步不过就什么都不留下——宁可没建成，也不写一个会炸掉整站构建的文件
 
 ### 已知限制
 
 - **只能改正文，不能改 frontmatter**（标题 / 描述 / 标签 / 日期 / 项目的 difficulty 等）。这些元数据在页面上来自构建期快照，改了也不会立刻生效，所以索性不给改，免得「保存了却没变」
-- **保存不会自动 commit / push**，只写本地 `.md` 文件。要发到公网得自己 `git add` + `git commit` + `git push`
-- **服务端模式下新增内容不会出现在导航/列表里**，内容层是构建期固化的，得重新构建
+- **保存和新建都不会自动 commit / push**，只写本地 `.md` 文件。要发到公网得自己 `git add` + `git commit` + `git push`
+- 新建只能填 frontmatter 里最基本的几项（标题 / 简介 / 日期 / 分类 / 标签），日期固定取创建当天；`heroImage`、`updatedDate`、项目的 `tech` / `difficulty` / `github` 都得手工补
+- 新建出来的文件**不产生任何备份**，写坏了没有后悔药，撤销只能靠 `git checkout` / `rm`
+- 这套「立刻可见」只在**本机编辑构建**里成立。公网服务器构建（`build:server`）仍然是构建期快照，新建的内容必须重新构建才能上线
 - 保存前会试渲染一遍正文，渲染管线抛错就拒绝保存、原文件不动。但这**拦不住写错代码块语言**：Shiki 对不认识的语言是降级成纯文本而不是报错，实测 `astro build` 照样成功，只是那段没有高亮
 - 保存时会校验 frontmatter 逐字节不变，改不动它——这是防「写坏一个文件导致整站构建失败」的兜底
+- 编辑构建的产物里仍然带着新建面板那几十行 CSS（`global.css` 是全站共享的，组件里的 `<style>` 会漏进全站 chunk，所以样式都写在 `global.css` 里）。公网构建里这些选择器确定命中不到任何元素，属于无害残留——验证隔离性时要 grep HTML / JS，别 grep CSS，否则会看到一条假失败
+- 同理，静态构建的 `/chat/` 也会链一份含 `.chat-log` / `.chat-msg` 等选择器的 CSS（页面级 `<style>` 是无条件抽取的，和条件分支无关）。但那一页**结构里没有这些元素、也没有任何聊天脚本**，同样是无害残留
 
 ### 一个踩过的坑：保存 ≠ 有备份
 
 `src/content/notes/` 曾经**没有被 git 跟踪**（显示为 `?? src/content/notes/`），而 `blog/`、`projects/`、`solutions/` 都是跟踪的——那段时间里误删或写坏笔记找不回来，写这个编辑器时就真的写坏过一次，最后是从会话记录里逐字节还原的。现在这些笔记已经纳入版本管理了。
 
-编辑器本身**只保证写入的原子性，不产生任何备份**：它不会 commit，也不会留副本。四个分区都是这样——真正的后悔药始终是 git：
+编辑器和新建器本身**只保证写入的原子性，不产生任何备份**：它们不会 commit，也不会留副本。四个分区都是这样——真正的后悔药始终是 git：
 
 ```bash
 git add src/content/ && git commit -m "更新内容"

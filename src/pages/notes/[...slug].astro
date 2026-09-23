@@ -4,6 +4,7 @@ import FormattedDate from '../../components/FormattedDate.astro';
 import DocNav from '../../components/DocNav.astro';
 import BodyEditor from '../../components/BodyEditor.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadItems } from '../../server/load-items';
 
 export async function getStaticPaths() {
 	const items = (await getCollection('notes')).sort(
@@ -25,7 +26,9 @@ type Props = {
 const propItem = Astro.props.item;
 const LIVE = !propItem;
 
-const items = (await getCollection('notes')).sort(
+// 这里也走 loadItems：编辑构建里内容层快照里没有刚新建的文件，
+// 用快照找的话，新内容点进去就是 404，连「编辑正文」都够不着。
+const items = (await loadItems('notes')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
 );
 const item = propItem ?? items.find((i) => i.id === Astro.params.slug);

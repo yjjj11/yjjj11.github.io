@@ -2,6 +2,7 @@
 import { type CollectionEntry, getCollection, render } from 'astro:content';
 import BodyEditor from '../../components/BodyEditor.astro';
 import BlogPost from '../../layouts/BlogPost.astro';
+import { loadItems } from '../../server/load-items';
 
 export async function getStaticPaths() {
 	const posts = await getCollection('blog');
@@ -17,7 +18,9 @@ type Props = { item?: CollectionEntry<'blog'> };
 const propItem = Astro.props.item;
 const LIVE = !propItem;
 
-const post = propItem ?? (await getCollection('blog')).find((p) => p.id === Astro.params.slug);
+// 走 loadItems 而不是 getCollection：编辑构建里内容层快照没有刚新建的文件，
+// 用快照找的话新内容点进去就是 404，连「编辑正文」都够不着。
+const post = propItem ?? (await loadItems('blog')).find((p) => p.id === Astro.params.slug);
 if (!post) return new Response('Not found', { status: 404 });
 
 // 只有编辑构建才从磁盘现读正文。

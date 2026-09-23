@@ -1,0 +1,338 @@
+---
+// 新建内容面板：悬浮按钮 + 展开的表单。
+// 只在 CONTENT_EDIT=1 的构建里会被渲染（见 layouts/BaseLayout.astro），
+// 静态构建和公网服务器构建都不会出现。
+//
+// 刻意不写 <style> 块：组件里的样式会被打进全站 CSS chunk，即使组件根本不渲染
+// （早先那个悬浮聊天窗就是这么漏的）。这里复用 global.css 里的 .edit-form / .form-msg / .btn 皮肤。
+//
+// 注意用的是 **class** 皮肤而不是 BodyEditor 那套 #edit-form / #msg 的 id 皮肤：
+// 这个面板是全局的，会和详情页上的正文编辑器同页共存，共用 id 会互相打架。
+const COLLECTIONS = [
+	{ value: 'blog', label: '文章' },
+	{ value: 'notes', label: '笔记' },
+	{ value: 'solutions', label: '问题解决' },
+];
+---
+
+<button
+	type="button"
+	class="new-fab"
+	id="new-toggle"
+	aria-expanded="false"
+	aria-controls="new-panel"
+	aria-label="新建内容"
+	title="新建内容">+</button
+>
+
+<div class="new-panel" id="new-panel" hidden>
+	<div class="new-head">
+		<strong>新建内容</strong>
+		<button type="button" class="new-close" id="new-close" aria-label="关闭">×</button>
+	</div>
+
+	<form class="edit-form" id="new-form">
+		<label for="new-collection">归档到</label>
+		<select id="new-collection">
+			{COLLECTIONS.map((c) => <option value={c.value}>{c.label}</option>)}
+		</select>
+
+		<label for="new-title">标题</label>
+		<input type="text" id="new-title" autocomplete="off" placeholder="例：复习计组时冒出的一个念头" />
+
+		<label for="new-slug">文件名（决定网址）</label>
+		<input
+			type="text"
+			id="new-slug"
+			autocomplete="off"
+			spellcheck="false"
+			placeholder="随标题自动生成"
+		/>
+		<p class="new-hint" id="new-slug-hint"></p>
+
+		<label for="new-description">描述</label>
+		<textarea
+			id="new-description"
+			rows="2"
+			placeholder="列表页和搜索结果里显示的那一句话"></textarea>
+
+		<label for="new-category">分类</label>
+		<input type="text" id="new-category" list="new-category-list" autocomplete="off" />
+		<datalist id="new-category-list"></datalist>
+
+		<label for="new-tags">标签（用逗号分隔）</label>
+		<input type="text" id="new-tags" list="new-tag-list" autocomplete="off" />
+		<datalist id="new-tag-list"></datalist>
+
+		<label for="new-body">正文（Markdown）</label>
+		<textarea id="new-body" rows="14" spellcheck="false"></textarea>
+
+		<div class="form-actions">
+			<button type="submit" class="btn" id="new-submit">创建</button>
+			<button type="button" class="btn btn-ghost" id="new-cancel">取消</button>
+			<span class="form-msg" id="new-msg" role="status"></span>
+		</div>
+	</form>
+</div>
+
+<script is:inline>
+	(function () {
+		function init() {
+			var toggle = document.getElementById('new-toggle');
+			var panel = document.getElementById('new-panel');
+			if (!toggle || !panel) return;
+
+			var form = document.getElementById('new-form');
+			var collectionEl = document.getElementById('new-collection');
+			var titleEl = document.getElementById('new-title');
+			var slugEl = document.getElementById('new-slug');
+			var hintEl = document.getElementById('new-slug-hint');
+			var descEl = document.getElementById('new-description');
+			var catEl = document.getElementById('new-category');
+			var catList = document.getElementById('new-category-list');
+			var tagsEl = document.getElementById('new-tags');
+			var tagList = document.getElementById('new-tag-list');
+			var bodyEl = document.getElementById('new-body');
+			var msg = document.getElementById('new-msg');
+			var submitBtn = document.getElementById('new-submit');
+			var cancelBtn = document.getElementById('new-cancel');
+			var closeBtn = document.getElementById('new-close');
+
+			// 用户手动动过文件名之后就不要再被标题覆盖了；清空则恢复自动生成
+			var slugTouched = false;
+			// 创建成功后要跳走，这时候别弹「未保存」的挽留
+			var created = false;
+
+			// —— 状态提示 ——
+			function setMsg(text, isError) {
+				msg.textContent = text || '';
+				// 基类 form-msg 必须留着，否则会丢掉基础样式
+				msg.className = 'form-msg' + (isError ? ' error' : ' loading');
+			}
+
+			// —— 文件名生成 ——
+			// 规则必须和后端 content-create.ts 的 isValidSlug 对齐：
+			// 只产出小写字母、数字、连字符和中文；不在开头/结尾/连续出现连字符。
+			// 对齐了才能保证「文件名主干 === 内容的 id」，新建出来的东西才访问得到。
+			function codeAllowed(c) {
+				var isLower = c >= 97 && c <= 122;
+				var isDigit = c >= 48 && c <= 57;
+				var isHyphen = c === 45;
+				var isCjk = c >= 0x4e00 && c <= 0x9fff;
+				return isLower || isDigit || isHyphen || isCjk;
+			}
+
+			function slugify(s) {
+				var lower = String(s || '').trim().toLowerCase();
+				var out = '';
+				var prevHyphen = false;
+				for (var i = 0; i < lower.length; i++) {
+					var c = lower.charCodeAt(i);
+					// 空白和下划线都折成连字符，观感和 github-slugger 一致
+					if (c === 32 || c === 9 || c === 95) c = 45;
+					if (!codeAllowed(c)) continue;
+					// 连字符不能打头、不能连续
+					if (c === 45 && (prevHyphen || out === '')) continue;
+					out += String.fromCharCode(c);
+					prevHyphen = c === 45;
+				}
+				// 收尾的连字符也去掉
+				while (out.length && out.charCodeAt(out.length - 1) === 45) out = out.slice(0, -1);
+				return out.slice(0, 80);
+			}
+
+			function updateHint() {
+				var slug = slugEl.value.trim();
+				if (slug) {
+					hintEl.textContent = '网址：/' + (collectionEl.value || '') + '/' + slug + '/';
+				} else {
+					hintEl.textContent = '只能用中文、小写字母、数字和连字符；留空会由标题生成';
+				}
+			}
+
+			// —— 已有分类 / 标签建议 ——
+			function fillDatalist(list, values) {
+				list.innerHTML = '';
+				for (var i = 0; i < values.length; i++) {
+					var opt = document.createElement('option');
+					opt.value = values[i];
+					list.appendChild(opt);
+				}
+			}
+
+			var metaLoaded = false;
+			function loadMeta() {
+				metaLoaded = true;
+				var c = collectionEl.value;
+				fetch('/api/content/meta?collection=' + encodeURIComponent(c))
+					.then(function (res) {
+						return res.ok ? res.json() : null;
+					})
+					.then(function (data) {
+						if (!data) return;
+						fillDatalist(catList, data.categories || []);
+						fillDatalist(tagList, data.tags || []);
+					})
+					// 建议拿不到就算了，不该挡着新建
+					.catch(function () {});
+			}
+
+			// —— 开关 ——
+			function isOpen() {
+				return !panel.hasAttribute('hidden');
+			}
+
+			function open() {
+				panel.removeAttribute('hidden');
+				toggle.setAttribute('aria-expanded', 'true');
+				setMsg('');
+				// 光标先落位再拉建议：建议纯属锦上添花，不该有机会影响面板本身
+				titleEl.focus();
+				if (!metaLoaded) loadMeta();
+			}
+
+			function close() {
+				panel.setAttribute('hidden', '');
+				toggle.setAttribute('aria-expanded', 'false');
+				setMsg('');
+			}
+
+			toggle.addEventListener('click', function () {
+				if (isOpen()) close();
+				else open();
+			});
+			closeBtn.addEventListener('click', close);
+			cancelBtn.addEventListener('click', close);
+			document.addEventListener('keydown', function (e) {
+				if (e.key === 'Escape' && isOpen()) close();
+			});
+
+			// —— 标题联动文件名 ——
+			titleEl.addEventListener('input', function () {
+				if (slugTouched) return;
+				slugEl.value = slugify(titleEl.value);
+				updateHint();
+			});
+			slugEl.addEventListener('input', function () {
+				slugTouched = slugEl.value.trim().length > 0;
+				updateHint();
+			});
+			collectionEl.addEventListener('change', function () {
+				updateHint();
+				loadMeta();
+			});
+
+			// —— 提交 ——
+			// 用中英文逗号、顿号都能分隔标签——手机上打不出英文逗号是常事
+			function parseTags(v) {
+				var parts = String(v || '').split(/[,，、]/);
+				var out = [];
+				for (var i = 0; i < parts.length; i++) {
+					var t = parts[i].trim();
+					if (t && out.indexOf(t) === -1) out.push(t);
+				}
+				return out;
+			}
+
+			form.addEventListener('submit', function (e) {
+				e.preventDefault();
+
+				var slug = slugEl.value.trim();
+				var title = titleEl.value.trim();
+				var description = descEl.value.trim();
+				var category = catEl.value.trim();
+				var body = bodyEl.value;
+
+				// 这些后端都会再查一遍，这里先查只是免得等一个来回才知道漏了什么
+				if (!title) {
+					setMsg('标题不能为空', true);
+					titleEl.focus();
+					return;
+				}
+				// 文件名留空不算错：交给后端按标题生成（它生成不出来会回一条更准的错）。
+				// 跳转用的是后端返回的 url，所以两边 slugify 有出入也不会跳错地方。
+				if (!description) {
+					setMsg('描述不能为空', true);
+					descEl.focus();
+					return;
+				}
+				if (!category) {
+					setMsg('分类不能为空', true);
+					catEl.focus();
+					return;
+				}
+				if (!body.trim()) {
+					setMsg('正文不能为空', true);
+					bodyEl.focus();
+					return;
+				}
+
+				setMsg('创建中…', false);
+				submitBtn.disabled = true;
+
+				fetch('/api/content/create', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						collection: collectionEl.value,
+						slug: slug,
+						title: title,
+						description: description,
+						category: category,
+						tags: parseTags(tagsEl.value),
+						body: body,
+					}),
+				})
+					.then(function (res) {
+						return res
+							.json()
+							.catch(function () {
+								return {};
+							})
+							.then(function (data) {
+								return { ok: res.ok, status: res.status, data: data };
+							});
+					})
+					.then(function (r) {
+						if (!r.ok) {
+							setMsg(r.data.error || '创建失败（' + r.status + '）', true);
+							submitBtn.disabled = false;
+							// 撞名时把光标送回文件名，好改
+							if (r.status === 409) slugEl.focus();
+							return;
+						}
+						created = true;
+						setMsg('已创建，正在打开…', false);
+						location.href = r.data.url || '/' + collectionEl.value + '/' + slug + '/';
+					})
+					.catch(function () {
+						setMsg('网络异常，创建失败', true);
+						submitBtn.disabled = false;
+					});
+			});
+
+			// 写了东西还没提交就离开，浏览器会拦一下
+			window.addEventListener('beforeunload', function (e) {
+				if (created || !isOpen()) return;
+				if (titleEl.value || slugEl.value || bodyEl.value) {
+					e.preventDefault();
+					e.returnValue = '';
+				}
+			});
+
+			// 在某个分区里就默认归档到那个分区，省一次选择
+			var here = location.pathname.match(/^\/(blog|notes|solutions)\//);
+			if (here) collectionEl.value = here[1];
+
+			updateHint();
+		}
+
+		// 和 BodyEditor 一样等 DOM 解析完再初始化。这里的元素都在组件内部、顺序上没问题，
+		// 但内联脚本「解析到哪执行到哪」，保持同一个写法免得日后挪动位置时踩坑。
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', init);
+		} else {
+			init();
+		}
+	})();
+</script>

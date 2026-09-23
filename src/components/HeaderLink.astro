@@ -4,7 +4,11 @@ import type { HTMLAttributes } from 'astro/types';
 type Props = HTMLAttributes<'a'>;
 
 const { href, class: className, ...props } = Astro.props;
-const pathname = Astro.url.pathname.replace(import.meta.env.BASE_URL, '');
+// 去掉 base 前缀。别用 String.replace(BASE_URL, '')：它只替换第一个匹配，
+// 而本站 BASE_URL 是 '/'，于是 '/blog/x/' 会被削成 'blog/x/'——开头的斜杠没了，
+// 下面那条前缀匹配就永远不成立，全站导航一个 active 都点不亮（实测 0 命中）。
+const base = import.meta.env.BASE_URL.replace(/\/$/, ''); // '' 或 '/仓库名'
+const pathname = Astro.url.pathname.slice(base.length) || '/';
 // 首页精确匹配；其他栏目按前缀匹配（子页面也高亮，如 /projects/xxx/ 高亮「项目」）
 const isActive =
 	href === pathname || (href !== '/' && pathname.startsWith(href));

@@ -1,0 +1,857 @@
+---
+// 整页 AI 对话。
+//
+// 只有 BUILD_TARGET=server 的构建里这里才是真的聊天界面：静态版（GitHub Pages）
+// 既没有 /api/chat 路由也没有 Node 运行时，那一版只渲染一段说明 + 回首页的链接——
+// 连聊天 DOM 带脚本都在条件分支里，静态产物里一个字节都不会出现。
+//
+// 特意写成自包含的独立页面（和 index.astro 一样：自己的 <html>、<style>、<script>），
+// 不走 BaseLayout——这一页不需要页脚，也不需要那条阅读进度条。
+//
+// 样式写在**页面**的 <style> 里，不是组件、更不是 global.css：
+//   页面级 <style> 只进这一页自己的 CSS chunk（实测 dist 里 index.Bxai9uik.css 只被 index.html 引用）；
+//   组件里的 <style> 只要被 layout 引用就会漏进全站共享 chunk（ChatWidget 就是这么漏的）。
+import BaseHead from '../components/BaseHead.astro';
+import Header from '../components/Header.astro';
+import { SITE_TITLE } from '../consts';
+
+// 构建期常量（astro.config.mjs 的 vite.define），不是 process.env。
+// 用 process.env 的话在按请求渲染的页面上会读不到（跑服务的命令不带 BUILD_TARGET），
+// 聊天界面会凭空消失；常量则是构建时字面替换，不依赖运行环境。
+const live = __SERVER_BUILD__;
+---
+
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<BaseHead
+			title={`AI 对话 · ${SITE_TITLE}`}
+			description="和站长的 AI 助手聊聊项目、技术栈，或者随便聊聊。"
+		/>
+	</head>
+	<body class="chat-page">
+		<!-- 聊天页只有一个导航项：点「资源」回首页，四个栏目分类都在那儿 -->
+		<Header variant="min" />
+
+		{
+			live ? (
+				<main class="chat-main">
+					<section class="chat-shell" aria-label="AI 对话">
+						<div class="chat-head">
+							<span class="dots" aria-hidden="true">
+								<i />
+								<i />
+								<i />
+							</span>
+							<span class="chat-title">ai-chat v6</span>
+							<div class="chat-acts">
+								<button
+									id="chat-keybtn"
+									type="button"
+									class="key-btn"
+									title="使用你自己的 API Key"
+									aria-label="使用你自己的 API Key"
+								>
+									key
+								</button>
+								<button id="chat-clear" type="button" title="清空对话" aria-label="清空对话">
+									清空
+								</button>
+							</div>
+						</div>
+
+						<div class="chat-log" id="chat-log" aria-live="polite">
+							<div class="chat-empty" id="chat-empty">
+								<p>你好，我是站长的 AI 助手。</p>
+								<p class="dim">可以问我项目、技术栈，或者随便聊聊。</p>
+							</div>
+						</div>
+
+						<div class="chat-note" id="chat-note" hidden />
+
+						<form class="chat-form" id="chat-form">
+							<textarea
+								id="chat-input"
+								rows="1"
+								placeholder="说点什么…（Enter 发送，Shift + Enter 换行）"
+								maxlength="2000"
+							/>
+							<button type="submit" id="chat-send" aria-label="发送">↑</button>
+						</form>
+
+						<!-- 密钥面板：盖住整个对话区，由标题栏的 key 按钮打开 -->
+						<div class="chat-keypanel" id="chat-keypanel" hidden>
+							<div class="kp-head">
+								<span class="kp-title">// 使用你自己的 API Key</span>
+								<button id="chat-keyclose" type="button" aria-label="关闭">✕</button>
+							</div>
+							<p class="kp-desc">
+								免费额度用完时，填上你自己的 DeepSeek Key 就能继续对话。<br />
+								Key 只保存在你自己的浏览器里，服务端不会存储。
+							</p>
+							<div class="kp-saved" id="chat-keysaved" hidden>
+								<span>已保存你自己的 Key</span>
+								<button id="chat-keyremove" type="button">移除</button>
+							</div>
+							<input
+								type="password"
+								id="chat-key"
+								placeholder="sk-..."
+								autocomplete="off"
+								spellcheck="false"
+							/>
+							<div class="kp-acts">
+								<button id="chat-keysave" type="button" class="kp-primary">保存并使用</button>
+								<button id="chat-keycancel" type="button">取消</button>
+							</div>
+						</div>
+					</section>
+
+					<!--
+						脚本用 is:inline 且写在分支里面，有两个好处：
+						1. 静态构建下这一段根本不会被输出，不需要靠 __SERVER_BUILD__ 去做死代码消除
+						   （非 inline 的 <script> 会被提升 + 打包，条件渲染管不到它）；
+						2. 内联脚本 jsdom 会真的执行，/tmp/jstest 那套「真跑真点」的验证能用在聊天页上。
+						代价是不经打包器，所以这里必须写浏览器能直接吃的 JS（不能有 TS 语法）。
+					-->
+					<script is:inline>
+						(function () {
+							var log = document.getElementById('chat-log');
+							// 兜底：万一将来这段脚本被挪出分支，静态版也什么都不会做
+							if (!log) return;
+							var form = document.getElementById('chat-form');
+							var input = document.getElementById('chat-input');
+							var sendBtn = document.getElementById('chat-send');
+							var note = document.getElementById('chat-note');
+							var empty = document.getElementById('chat-empty');
+							var keyPanel = document.getElementById('chat-keypanel');
+							var keyBtn = document.getElementById('chat-keybtn');
+							var keyInput = document.getElementById('chat-key');
+							var keySaved = document.getElementById('chat-keysaved');
+
+							// 沿用悬浮聊天窗时代的 key：用户之前的对话记录和自带的 API Key 都能接上
+							var HISTORY_KEY = 'zyjs-chat-history';
+							var USER_KEY = 'zyjs-chat-apikey';
+							var MAX_TURNS = 40;
+
+							var history = [];
+							var sending = false;
+
+							/* ---------- 历史记录（存在浏览器本地） ---------- */
+							function loadHistory() {
+								try {
+									var raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+									if (Array.isArray(raw)) history = raw;
+								} catch (e) {
+									history = [];
+								}
+								if (history.length) {
+									empty.setAttribute('hidden', '');
+									history.forEach(function (m) {
+										addBubble(m.role, m.content);
+									});
+								}
+							}
+
+							function saveHistory() {
+								try {
+									localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-MAX_TURNS)));
+								} catch (e) {
+									/* 隐私模式下写入失败，忽略 */
+								}
+							}
+
+							function addBubble(role, text) {
+								var el = document.createElement('div');
+								el.className = 'chat-msg chat-msg--' + (role === 'user' ? 'user' : 'ai');
+								var p = document.createElement('p');
+								p.textContent = text;
+								el.appendChild(p);
+								log.appendChild(el);
+								return { el: el, p: p };
+							}
+
+							function scrollDown() {
+								log.scrollTop = log.scrollHeight;
+							}
+
+							function setNote(msg, kind) {
+								note.textContent = msg;
+								// 基类 chat-note 必须留着，否则会丢掉基础样式
+								note.className = 'chat-note chat-note--' + (kind || 'info');
+								note.hidden = !msg;
+							}
+
+							/* ---------- 密钥面板 ---------- */
+							function savedKey() {
+								try {
+									return localStorage.getItem(USER_KEY) || '';
+								} catch (e) {
+									return '';
+								}
+							}
+
+							function refreshKeyState() {
+								var has = !!savedKey();
+								keyBtn.classList.toggle('is-set', has);
+								keySaved.toggleAttribute('hidden', !has);
+							}
+
+							function openKeyPanel() {
+								keyInput.value = '';
+								refreshKeyState();
+								keyPanel.removeAttribute('hidden');
+								setTimeout(function () {
+									keyInput.focus();
+								}, 30);
+							}
+
+							function closeKeyPanel() {
+								keyPanel.setAttribute('hidden', '');
+							}
+
+							/* ---------- 发送 ---------- */
+							async function send(text) {
+								if (sending || !text.trim()) return;
+								sending = true;
+								sendBtn.setAttribute('disabled', '');
+								setNote('');
+								empty.setAttribute('hidden', '');
+
+								history.push({ role: 'user', content: text });
+								addBubble('user', text);
+								saveHistory();
+								scrollDown();
+
+								var bubble = addBubble('assistant', '');
+								var aiEl = bubble.el;
+								var aiP = bubble.p;
+								aiEl.classList.add('is-streaming');
+
+								try {
+									var res = await fetch('/api/chat', {
+										method: 'POST',
+										headers: { 'Content-Type': 'application/json' },
+										body: JSON.stringify({ messages: history, userKey: savedKey() }),
+									});
+
+									if (!res.ok) {
+										var data = await res.json().catch(function () {
+											return {};
+										});
+										aiEl.remove();
+										history.pop();
+										saveHistory();
+										setNote(data.error || '请求失败（' + res.status + '）', 'warn');
+										if (data.needKey) openKeyPanel();
+										return;
+									}
+
+									var left = res.headers.get('X-Chat-Remaining');
+									if (left !== null) setNote('今日剩余 ' + left + ' 次免费额度');
+
+									// 流式读取 SSE
+									var reader = res.body.getReader();
+									var decoder = new TextDecoder();
+									var buffer = '';
+									var acc = '';
+
+									for (;;) {
+										var step = await reader.read();
+										if (step.done) break;
+										buffer += decoder.decode(step.value, { stream: true });
+										var lines = buffer.split('\n');
+										// 最后一段可能是不完整的分片，留在 buffer 里等下一轮
+										buffer = lines.pop() || '';
+										for (var i = 0; i < lines.length; i++) {
+											var s = lines[i].trim();
+											if (s.indexOf('data:') !== 0) continue;
+											var payload = s.slice(5).trim();
+											if (!payload || payload === '[DONE]') continue;
+											try {
+												var j = JSON.parse(payload);
+												var delta = j.choices && j.choices[0] && j.choices[0].delta;
+												delta = delta && delta.content;
+												if (typeof delta === 'string' && delta) {
+													acc += delta;
+													aiP.textContent = acc;
+													scrollDown();
+												}
+											} catch (e) {
+												/* 忽略不完整的分片 */
+											}
+										}
+									}
+
+									aiEl.classList.remove('is-streaming');
+									if (acc) {
+										history.push({ role: 'assistant', content: acc });
+										saveHistory();
+									} else {
+										aiEl.remove();
+										setNote('没有收到回复，请重试', 'warn');
+									}
+								} catch (e) {
+									aiEl.remove();
+									history.pop();
+									saveHistory();
+									setNote('网络异常或服务不可用，请稍后再试', 'warn');
+								} finally {
+									sending = false;
+									sendBtn.removeAttribute('disabled');
+									input.focus();
+								}
+							}
+
+							/* ---------- 交互 ---------- */
+							document.getElementById('chat-clear').addEventListener('click', function () {
+								history = [];
+								saveHistory();
+								log.querySelectorAll('.chat-msg').forEach(function (n) {
+									n.remove();
+								});
+								empty.removeAttribute('hidden');
+								setNote('');
+							});
+
+							keyBtn.addEventListener('click', openKeyPanel);
+							document.getElementById('chat-keyclose').addEventListener('click', closeKeyPanel);
+							document.getElementById('chat-keycancel').addEventListener('click', closeKeyPanel);
+
+							document.getElementById('chat-keysave').addEventListener('click', function () {
+								var v = keyInput.value.trim();
+								if (!v) {
+									setNote('请先粘贴你的 API Key（sk- 开头）', 'warn');
+									return;
+								}
+								try {
+									localStorage.setItem(USER_KEY, v);
+								} catch (e) {
+									setNote('浏览器不允许保存，可能是隐私模式', 'warn');
+									return;
+								}
+								keyInput.value = '';
+								refreshKeyState();
+								closeKeyPanel();
+								setNote('已保存你自己的 API Key，继续对话不再消耗免费额度');
+							});
+
+							document.getElementById('chat-keyremove').addEventListener('click', function () {
+								try {
+									localStorage.removeItem(USER_KEY);
+								} catch (e) {
+									/* 隐私模式下拿不到 localStorage，忽略 */
+								}
+								refreshKeyState();
+								closeKeyPanel();
+								setNote('已移除你自己的 API Key，回到免费额度');
+							});
+
+							keyInput.addEventListener('keydown', function (e) {
+								// isComposing：中文输入法选词时的回车不是「确认」
+								if (e.key === 'Enter' && !e.isComposing) {
+									e.preventDefault();
+									document.getElementById('chat-keysave').click();
+								}
+							});
+
+							document.addEventListener('keydown', function (e) {
+								if (e.key === 'Escape' && !keyPanel.hasAttribute('hidden')) closeKeyPanel();
+							});
+
+							form.addEventListener('submit', function (e) {
+								e.preventDefault();
+								var text = input.value.trim();
+								if (!text) return;
+								input.value = '';
+								input.style.height = '';
+								send(text);
+							});
+
+							input.addEventListener('keydown', function (e) {
+								// 同样要看 isComposing：中文输入法用回车选词时不能把半句话发出去
+								if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+									e.preventDefault();
+									form.dispatchEvent(new Event('submit', { cancelable: true }));
+								}
+							});
+
+							// 输入框自动增高
+							input.addEventListener('input', function () {
+								input.style.height = '';
+								input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+							});
+
+							loadHistory();
+							refreshKeyState();
+							input.focus();
+							scrollDown();
+						})();
+					</script>
+				</main>
+			) : (
+				<main class="chat-main">
+					<div class="chat-fallback">
+						<p class="fb-cmd"><span class="dollar">$</span> ./chat --status</p>
+						<h1>AI 对话需要服务端部署</h1>
+						<p>
+							当前访问的是<strong>静态部署版</strong>（GitHub Pages），产物里没有
+							<code>/api/chat</code>，所以这里不是聊天框。
+						</p>
+						<p>
+							用 <code>npm run build:server</code> 把仓库部署到自己的服务器上，
+							这一页就会变成完整的对话界面。
+						</p>
+						<p class="fb-actions">
+							<a class="btn" href="/home/">← 回到首页</a>
+						</p>
+					</div>
+				</main>
+			)
+		}
+	</body>
+</html>
+
+<style>
+	body.chat-page {
+		min-height: 100vh;
+		min-height: 100dvh;
+		display: flex;
+		flex-direction: column;
+	}
+
+	/* min-height: 0 是必须的：flex 子元素默认 min-height:auto，
+	   不归零的话消息区会一直往下长，把输入框顶出屏幕而不是自己滚动。
+	   这里也压过 global.css 里那条 main{width:960px;margin:2em auto;padding:0 0 2em}
+	   ——scoped 选择器带 [data-astro-cid-*]，特指度比裸 main 高。 */
+	main.chat-main {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		max-width: 900px;
+		margin: 0 auto;
+		padding: clamp(0.7em, 2vw, 1.3em) clamp(0.7em, 2vw, 1em);
+	}
+
+	/* —— 对话区外壳 —— */
+	.chat-shell {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-lg);
+	}
+
+	.chat-head {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		padding: 0.6em 0.9em;
+		background: rgba(255, 255, 255, 0.03);
+		border-bottom: 1px solid var(--border);
+	}
+	.dots {
+		display: inline-flex;
+		gap: 5px;
+		flex-shrink: 0;
+	}
+	.dots i {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--red);
+	}
+	.dots i:nth-child(2) {
+		background: var(--accent);
+	}
+	.dots i:nth-child(3) {
+		background: var(--green);
+	}
+	.chat-title {
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		color: rgb(var(--gray));
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.chat-acts {
+		margin-left: auto;
+		display: flex;
+		gap: 0.25em;
+	}
+	.chat-acts button {
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 5px;
+		color: rgb(var(--gray));
+		font-size: 0.72rem;
+		font-family: var(--mono);
+		line-height: 1;
+		padding: 0.4em 0.45em;
+		cursor: pointer;
+		transition:
+			color var(--duration-fast) ease,
+			border-color var(--duration-fast) ease;
+	}
+	.chat-acts button:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+	/* 已经保存过自己的 key 时，key 按钮变绿提示 */
+	.chat-acts .key-btn.is-set {
+		color: var(--green);
+		border-color: rgba(63, 185, 80, 0.35);
+	}
+
+	/* —— 消息区 —— */
+	.chat-log {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 0.6em;
+		padding: clamp(0.8em, 2.5vw, 1.4em) clamp(0.8em, 3vw, 1.6em);
+		scrollbar-width: thin;
+	}
+	.chat-empty {
+		color: rgb(var(--gray));
+		font-size: 0.9rem;
+		line-height: 1.8;
+	}
+	.chat-empty p {
+		margin: 0;
+	}
+	.chat-empty .dim {
+		opacity: 0.7;
+		font-size: 0.94em;
+	}
+
+	/* —— 提示 —— */
+	.chat-note {
+		margin: 0 clamp(0.8em, 3vw, 1.6em) 0.5em;
+		padding: 0.5em 0.7em;
+		border-radius: 8px;
+		font-size: 0.75rem;
+		line-height: 1.6;
+		border: 1px solid;
+	}
+	.chat-note--info {
+		color: var(--green);
+		border-color: rgba(63, 185, 80, 0.28);
+		background: rgba(63, 185, 80, 0.06);
+	}
+	.chat-note--warn {
+		color: var(--accent);
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+	}
+
+	/* —— 输入区 —— */
+	.chat-form {
+		display: flex;
+		align-items: flex-end;
+		gap: 0.5em;
+		padding: 0.7em clamp(0.8em, 3vw, 1.6em) 0.9em;
+		border-top: 1px solid var(--border);
+		background: rgba(255, 255, 255, 0.02);
+	}
+	.chat-form textarea {
+		flex: 1;
+		min-width: 0;
+		resize: none;
+		height: 44px;
+		max-height: 140px;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 0.65em 0.8em;
+		color: rgb(var(--gray-dark));
+		font-family: var(--sans);
+		font-size: 0.92rem;
+		line-height: 1.5;
+	}
+	.chat-form textarea:focus {
+		outline: none;
+		border-color: var(--accent-border);
+	}
+	.chat-form button {
+		flex-shrink: 0;
+		width: 44px;
+		height: 44px;
+		border-radius: 10px;
+		border: 1px solid var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent);
+		font-size: 1.15rem;
+		line-height: 1;
+		cursor: pointer;
+		transition: background var(--duration-fast) ease;
+	}
+	.chat-form button:hover:not([disabled]) {
+		background: var(--accent);
+		color: var(--bg);
+	}
+	.chat-form button[disabled] {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	/* —— 密钥面板：盖住整个对话区 —— */
+	.chat-keypanel {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 0.9em;
+		padding: clamp(1em, 4vw, 2em);
+		overflow-y: auto;
+		background: var(--bg-panel);
+		animation: kp-in 0.18s ease both;
+	}
+	/* 子元素统一限宽，省掉一层 wrapper */
+	.chat-keypanel > * {
+		width: 100%;
+		max-width: 520px;
+		flex-shrink: 0;
+	}
+	/* display:flex 会盖掉 [hidden] 自带的 display:none，必须显式写回来 */
+	.chat-keypanel[hidden] {
+		display: none;
+	}
+	@keyframes kp-in {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	.kp-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.kp-title {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		color: var(--accent);
+	}
+	.kp-head button {
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 5px;
+		color: rgb(var(--gray));
+		font-family: var(--mono);
+		line-height: 1;
+		padding: 0.35em 0.45em;
+		cursor: pointer;
+	}
+	.kp-head button:hover {
+		color: var(--accent);
+		border-color: var(--accent-border);
+	}
+	.kp-desc {
+		margin: 0;
+		color: rgb(var(--gray));
+		font-size: 0.82rem;
+		line-height: 1.8;
+	}
+	.kp-saved {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6em;
+		padding: 0.5em 0.7em;
+		border: 1px solid rgba(63, 185, 80, 0.3);
+		border-radius: 8px;
+		background: rgba(63, 185, 80, 0.06);
+		color: var(--green);
+		font-size: 0.78rem;
+	}
+	.kp-saved[hidden] {
+		display: none;
+	}
+	.kp-saved button {
+		background: none;
+		border: 1px solid rgba(63, 185, 80, 0.35);
+		border-radius: 5px;
+		color: var(--green);
+		font-size: 0.75rem;
+		padding: 0.3em 0.6em;
+		cursor: pointer;
+	}
+	.chat-keypanel input {
+		width: 100%;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: 9px;
+		padding: 0.7em 0.8em;
+		color: rgb(var(--gray-dark));
+		font-family: var(--mono);
+		font-size: 0.85rem;
+	}
+	.chat-keypanel input:focus {
+		outline: none;
+		border-color: var(--accent-border);
+	}
+	.kp-acts {
+		display: flex;
+		gap: 0.6em;
+	}
+	.kp-acts button {
+		flex: 1;
+		padding: 0.7em 1em;
+		border-radius: 9px;
+		border: 1px solid var(--border);
+		background: none;
+		color: rgb(var(--gray-dark));
+		font-size: 0.85rem;
+		cursor: pointer;
+		transition:
+			border-color var(--duration-fast) ease,
+			color var(--duration-fast) ease;
+	}
+	.kp-acts button:hover {
+		border-color: var(--accent-border);
+		color: var(--accent);
+	}
+	.kp-acts .kp-primary {
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent);
+	}
+	.kp-acts .kp-primary:hover {
+		background: var(--accent);
+		color: var(--bg);
+	}
+
+	/* —— 静态版：说明页 —— */
+	.chat-fallback {
+		margin: auto;
+		max-width: 560px;
+		padding: clamp(1em, 4vw, 2.5em);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-lg);
+		background: var(--bg-panel);
+		box-shadow: var(--shadow-md);
+		color: rgb(var(--gray-dark));
+		line-height: 1.9;
+	}
+	.fb-cmd {
+		margin: 0 0 0.8em;
+		font-family: var(--mono);
+		font-size: 0.78rem;
+		color: rgb(var(--gray));
+	}
+	.fb-cmd .dollar {
+		color: var(--green);
+	}
+	.chat-fallback h1 {
+		margin: 0 0 0.6em;
+		font-size: 1.25rem;
+		color: rgb(var(--black));
+	}
+	.chat-fallback p {
+		margin: 0 0 0.8em;
+		font-size: 0.9rem;
+	}
+	.chat-fallback code {
+		font-family: var(--mono);
+		font-size: 0.85em;
+		padding: 0.1em 0.35em;
+		border-radius: 4px;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		color: var(--accent);
+	}
+	.fb-actions {
+		margin: 1.4em 0 0;
+	}
+
+	@media (max-width: 720px) {
+		/* 窄屏上让对话区吃满，不留卡片边距 */
+		main.chat-main {
+			padding: 0;
+			max-width: none;
+		}
+		.chat-shell {
+			border-radius: 0;
+			border-left: none;
+			border-right: none;
+			border-bottom: none;
+		}
+	}
+</style>
+
+<!--
+	运行时用 document.createElement 造出来的节点（消息气泡）必须走全局样式。
+	Astro 的 scoped 样式会给每条选择器加上 [data-astro-cid-xxx]，而 createElement
+	出来的 div 上没有这个属性——之前那个悬浮聊天窗的气泡就是这么一直没样式的
+	（实测：el.matches(该选择器) === false，因为规则里带着 cid 后缀而元素上没有）。
+	用 .chat-page 前缀把范围收在本页；这个页面只被自己的路由引用，
+	所以这份 CSS 也只会被 /chat/ 链接，不会进全站 chunk。
+-->
+<style is:global>
+	.chat-page .chat-msg {
+		max-width: 78%;
+		padding: 0.65em 0.9em;
+		border-radius: 12px;
+		border: 1px solid;
+		font-size: 0.92rem;
+		line-height: 1.75;
+		animation: msg-in 0.2s ease both;
+	}
+	.chat-page .chat-msg p {
+		margin: 0;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.chat-page .chat-msg--user {
+		align-self: flex-end;
+		color: var(--accent);
+		background: var(--accent-soft);
+		border-color: var(--accent-border);
+		border-bottom-right-radius: 4px;
+	}
+	.chat-page .chat-msg--ai {
+		align-self: flex-start;
+		color: rgb(var(--gray-dark));
+		background: var(--bg-elevated);
+		border-color: var(--border);
+		border-bottom-left-radius: 4px;
+	}
+	.chat-page .chat-msg.is-streaming p::after {
+		content: '▊';
+		color: var(--green);
+		margin-left: 2px;
+		animation: blink 1s steps(1) infinite;
+	}
+	@keyframes msg-in {
+		from {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+	@keyframes blink {
+		50% {
+			opacity: 0;
+		}
+	}
+</style>

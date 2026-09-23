@@ -1,22 +1,24 @@
 ---
-import { getCollection } from 'astro:content';
 import PostCard from '../components/PostCard.astro';
 import Sidebar from '../components/Sidebar.astro';
 import TerminalHero from '../components/TerminalHero.astro';
 import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
 import BaseLayout from '../layouts/BaseLayout.astro';
+import { loadItems } from '../server/load-items';
 
-const posts = (await getCollection('blog')).sort(
+// 编辑构建里首页也是按请求渲染的：下面的全局搜索索引会序列化进 HTML，
+// 这块数据不跟着走的话，就是「新建了一篇文章，首页搜不到」。
+const posts = (await loadItems('blog')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
 );
 const featured = posts[0];
 const rest = posts.slice(1); // 剩余 5 篇全部展示
 
 // 首页全局搜索索引：文章 / 项目 / 问题解决 三类
-const projects = (await getCollection('projects')).sort(
+const projects = (await loadItems('projects')).sort(
 	(a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id),
 );
-const solutions = (await getCollection('solutions')).sort(
+const solutions = (await loadItems('solutions')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
 );
 const searchIndex = {

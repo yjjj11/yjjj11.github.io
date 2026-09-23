@@ -1,11 +1,13 @@
 ---
-import { getCollection } from 'astro:content';
 import FormattedDate from '../../components/FormattedDate.astro';
 import DocNav from '../../components/DocNav.astro';
 import { SITE_DESCRIPTION, SITE_TITLE } from '../../consts';
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadItems } from '../../server/load-items';
 
-const items = (await getCollection('solutions')).sort(
+// 编辑构建里这个页面是按请求渲染的，loadItems 会改读磁盘索引——
+// 内容层是构建期快照，看不到刚新建的文件。
+const items = (await loadItems('solutions')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
 );
 const navItems = items.map((i) => ({
