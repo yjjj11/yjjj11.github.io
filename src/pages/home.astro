@@ -6,7 +6,7 @@ import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import { loadItems } from '../server/load-items';
 
-// 编辑构建里首页也是按请求渲染的：下面的全局搜索索引会序列化进 HTML，
+// 首页永远按请求渲染：下面的全局搜索索引会序列化进 HTML，
 // 这块数据不跟着走的话，就是「新建了一篇文章，首页搜不到」。
 const posts = (await loadItems('blog')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),

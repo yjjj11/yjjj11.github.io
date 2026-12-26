@@ -1,7 +1,8 @@
 ---
 // 正文编辑器，四个分区（文章 / 项目 / 问题解决 / 笔记）的详情页共用。
-// 只在 CONTENT_EDIT=1 的构建里会被渲染出来（见 pages/*/[...slug].astro），
-// 静态构建和公网服务器构建都不会出现。
+// **只有登录后才会被渲染**——四个详情页都写成 `{canEdit && <BodyEditor … />}`，
+// canEdit 来自 Astro.locals.admin（由 middleware 解析会话得到）。
+// 未登录的访客拿到的 HTML 里没有这段标记，不是靠 CSS 藏起来。
 //
 // 刻意不写 <style> 块：组件里的样式会被打进全站 CSS chunk，即使组件根本不渲染。
 // 这里全部复用 global.css 里已有的 #edit-form / .form-actions / #msg / .chip 皮肤。

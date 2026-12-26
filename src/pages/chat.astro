@@ -29,29 +29,27 @@ import { SITE_TITLE } from '../consts';
 		<Header variant="min" />
 
 		<main class="chat-main">
-			<section class="chat-shell" aria-label="AI 对话">
-				<div class="chat-head">
-					<span class="dots" aria-hidden="true">
-						<i />
-						<i />
-						<i />
-					</span>
-					<span class="chat-title">ai-chat v6</span>
-					<div class="chat-acts">
-						<button
-							id="chat-keybtn"
-							type="button"
-							class="key-btn"
-							title="使用你自己的 API Key"
-							aria-label="使用你自己的 API Key"
-						>
-							key
-						</button>
-						<button id="chat-clear" type="button" title="清空对话" aria-label="清空对话">
-							清空
-						</button>
-					</div>
+			<!-- 顶栏只剩两个控件。原来那条终端标题栏（红黄绿圆点 + "ai-chat v6"）
+			     连着 .chat-shell 的卡片外框一起按「全幅」布局去掉了——留着的只有
+			     key / 清空 这两个必须有入口的按钮，靠右对齐、低对比度。 -->
+			<div class="chat-bar">
+				<div class="chat-acts">
+					<button
+						id="chat-keybtn"
+						type="button"
+						class="key-btn"
+						title="使用你自己的 API Key"
+						aria-label="使用你自己的 API Key"
+					>
+						key
+					</button>
+					<button id="chat-clear" type="button" title="清空对话" aria-label="清空对话">
+						清空
+					</button>
 				</div>
+			</div>
+
+			<section class="chat-shell" aria-label="AI 对话">
 
 				<div class="chat-log" id="chat-log" aria-live="polite">
 					<div class="chat-empty" id="chat-empty">
@@ -84,15 +82,20 @@ import { SITE_TITLE } from '../consts';
 
 				<div class="chat-note" id="chat-note" hidden />
 
-				<form class="chat-form" id="chat-form">
-					<textarea
-						id="chat-input"
-						rows="1"
-						placeholder="说点什么…（Enter 发送，Shift + Enter 换行）"
-						maxlength="2000"
-					/>
-					<button type="submit" id="chat-send" aria-label="发送">↑</button>
-				</form>
+				<!-- 输入区外壳。多这一层是为了让「悬浮pill」和「上方渐隐」各自有地方放：
+				     渐隐必须铺满整行宽度，pill 只有 760px，两者不能是同一个盒子。
+				     id/class 都还在 <form> 上，JS 一行都不用改。 -->
+				<div class="chat-dock">
+					<form class="chat-form" id="chat-form">
+						<textarea
+							id="chat-input"
+							rows="1"
+							placeholder="说点什么…（Enter 发送，Shift + Enter 换行）"
+							maxlength="2000"
+						/>
+						<button type="submit" id="chat-send" aria-label="发送">↑</button>
+					</form>
+				</div>
 
 				<!-- 密钥面板：盖住整个对话区，由标题栏的 key 按钮打开 -->
 				<div class="chat-keypanel" id="chat-keypanel" hidden>
@@ -165,6 +168,25 @@ import { SITE_TITLE } from '../consts';
 					var history = [];
 					var sending = false;
 
+					// 当前浏览器**是不是登录成了管理员**。只影响两处文案（「重新生成」
+					// 按钮的提示语、发完一轮后的额度提示），**不参与任何权限判断**——
+					// 真正的判断在服务端（src/server/chat.ts 读 locals.admin），
+					// 这里就算被改也换不来一次免费调用。
+					//
+					// 为什么要在页面加载时问一次：登录状态写在 HttpOnly cookie 里，
+					// JS 读不到，只能问服务端。
+					var unlimited = false;
+					fetch('/api/auth/me')
+						.then(function (r) {
+							return r.json();
+						})
+						.then(function (j) {
+							unlimited = !!(j && j.authed);
+						})
+						.catch(function () {
+							/* 没登录 / 服务端不在：保持 false，也就是按未登录显示 */
+						});
+
 					/* ---------- 历史记录（存在浏览器本地） ---------- */
 					// 服务端在 messages.length > 50 时直接 400。所以 payload、读取、写入
 					// 三处必须走**同一个**出口——以前它们各裁各的（写入裁 -MAX_TURNS、
@@ -222,6 +244,23 @@ import { SITE_TITLE } from '../consts';
 							// 挤在 78% 宽的圆角气泡里根本没法看。
 							// 正文单独一层 .chat-md：流式重绘只替换它的子节点，
 							// 外层的动画状态、操作栏都不受影响。
+
+							// 角色标记。做成**真实节点**而不是 .chat-role::before：
+							// 带伪元素的选择器会被「.chat-msg 规则」那条测试断言
+							// 按 ::after / 其它区别对待（见流式光标那段注释），
+							// 真实节点完全绕开这件事。
+							var who = document.createElement('div');
+							who.className = 'chat-role';
+							var dot = document.createElement('span');
+							dot.className = 'chat-role-dot';
+							// 用 ● (U+25CF) 而不是 ⏺ (U+23FA)：后者在 Linux 常见的
+							// 等宽/思源字体里普遍缺字形，实测三种 font stack 全渲染成豆腐。
+							// ● 属于 Geometric Shapes，覆盖率高得多，和站点已有的圆点母题也一致。
+							dot.textContent = '●';
+							who.appendChild(dot);
+							who.appendChild(document.createTextNode('助手'));
+							el.appendChild(who);
+
 							var md = document.createElement('div');
 							md.className = 'chat-md';
 							// 它流式期间每一帧都在被整体替换。跟着外面的 aria-live=polite 走，
@@ -674,12 +713,17 @@ import { SITE_TITLE } from '../consts';
 					var thinkTimer = null;
 					var thinkBox = null;
 					var thinkStart = 0;
+					// 已经收到的思维链字数。推理模型的「思考中」能持续几十秒，
+					// 光看秒表在走，用户分不清是真在动还是卡死了；把字数摆出来，
+					// 等待就是可读的。由 SSE 循环每收到一个推理帧赋值。
+					var thinkChars = 0;
 
 					// 首字之前的等待状态。只在还没吐出任何内容时出现，
 					// 第一个 delta 一到就撤掉（见 send 里那行 stopThink）。
 					function startThink(el) {
 						stopThink();
 						thinkStart = Date.now();
+						thinkChars = 0;
 						thinkBox = document.createElement('div');
 						thinkBox.className = 'chat-think';
 						// 这一行每 100ms 变一次，让它进读屏队列就是灾难。
@@ -710,7 +754,10 @@ import { SITE_TITLE } from '../consts';
 							var ms = Date.now() - thinkStart;
 							verb.textContent =
 								ms > 8000 ? THINK_SLOW : THINK_VERBS[Math.floor(ms / 1800) % THINK_VERBS.length];
-							secs.textContent = (ms / 1000).toFixed(1) + 's';
+							// 有思维链就带上前缀。空串时不要留一个孤零零的「 · 」，
+							// 所以整段（含分隔符）一起进条件。
+							secs.textContent =
+								(thinkChars ? thinkChars + ' 字 · ' : '') + (ms / 1000).toFixed(1) + 's';
 						};
 						paint();
 						thinkTimer = setInterval(paint, 100);
@@ -831,10 +878,16 @@ import { SITE_TITLE } from '../consts';
 						);
 						// 服务端是在调用上游**之前**计数的，所以重新生成必然再扣一次。
 						// 这件事必须写在按钮上，不能让用户自己发现。
+						// 但登录之后不扣了（见 src/server/chat.ts），那时再写「会再消耗 1 次
+						// 免费额度」就是在说假话——提示语里一个不准的数字比没有提示更糟。
 						bar.appendChild(
-							mkAction('重新生成', '重新生成（会再消耗 1 次免费额度）', function () {
-								regenerate(last);
-							}),
+							mkAction(
+								'重新生成',
+								unlimited ? '重新生成' : '重新生成（会再消耗 1 次免费额度）',
+								function () {
+									regenerate(last);
+								},
+							),
 						);
 						last.appendChild(bar);
 					}
@@ -858,6 +911,30 @@ import { SITE_TITLE } from '../consts';
 						s.textContent = '已停止生成';
 						el.appendChild(s);
 						announce('已停止生成，已保留收到的部分');
+					}
+
+					// 「只收到思维链、没有正文」时的收尾。做成 <details> 默认折叠：
+					// 想看原因的人展开，不想看的人只有一行摘要，不占版面。
+					//
+					// 挂在 el 上而**不是 .chat-md 里**：`zyj:md-ready` 到了以后会把
+					// 每个 __src 是字符串的消息整个重渲染一遍，而 addBubble 给助手
+					// 气泡设的正是 __src = ''（空串也是字符串），那时候 renderInto
+					// 会拿空源码去 patch .chat-md 的子节点——挂进去的东西会被抹掉。
+					// 挂在 .chat-md 外面就完全绕开这件事。
+					//
+					// 内容一律 textContent：思维链是模型的自言自语，不该走 markdown，
+					// 也就顺带连 innerHTML 都不用碰。
+					function showReasoning(el, rsn) {
+						var box = document.createElement('details');
+						box.className = 'chat-reasoning';
+						var sum = document.createElement('summary');
+						sum.textContent = '思考过程 · ' + rsn.length + ' 字';
+						var body = document.createElement('div');
+						body.className = 'chat-reasoning-body';
+						body.textContent = rsn;
+						box.appendChild(sum);
+						box.appendChild(body);
+						el.appendChild(box);
 					}
 
 					// 一次回复的收尾：正常结束、用户停止、上游中断都走这里。
@@ -931,14 +1008,29 @@ import { SITE_TITLE } from '../consts';
 								return;
 							}
 
-							var left = res.headers.get('X-Chat-Remaining');
-							if (left !== null) setNote('今日剩余 ' + left + ' 次免费额度');
+							// 登录了就不限流（服务端在额度那一支里直接跳过，见 src/server/chat.ts）。
+							// 那行字要显出来，否则「这次怎么不显示剩余次数了」会让人以为坏了。
+							if (res.headers.get('X-Chat-Unlimited') === '1') {
+								setNote('已登录 · 不限额度');
+							} else {
+								var left = res.headers.get('X-Chat-Remaining');
+								if (left !== null) setNote('今日剩余 ' + left + ' 次免费额度');
+							}
 
 							// 流式读取 SSE
 							var reader = res.body.getReader();
 							var decoder = new TextDecoder();
 							var buffer = '';
 							var acc = '';
+							// 思维链单攒一份。deepseek-flash 是推理模型，正文之前先吐几千字
+							// reasoning_content，**那些也计入 max_tokens**（实测见
+							// src/server/chat.ts 里 MAX_TOKENS 的注释）。所以「一个字都没收到」
+							// 的真实成因常常是预算被推理吃光了——这时候把思维链丢掉、
+							// 只报一句「请重试」，等于把唯一的线索销毁了。
+							var rsn = '';
+							// 上游给的结束原因。length = 撞到 max_tokens 被截断，
+							// 这是区分「被截断」和「模型就是没说话」的唯一依据。
+							var finish = '';
 
 							for (;;) {
 								var step = await reader.read();
@@ -957,10 +1049,23 @@ import { SITE_TITLE } from '../consts';
 										// 后端空闲看门狗发的收尾帧（见 src/server/chat.ts）。
 										// 抛出去走 catch：这样「模型超时」和「自己网断了」能分开报。
 										if (j.error) throw new Error(j.error);
-										var delta = j.choices && j.choices[0] && j.choices[0].delta;
-										delta = delta && delta.content;
+										var choice = j.choices && j.choices[0];
+										if (!choice) continue;
+										if (choice.finish_reason) finish = choice.finish_reason;
+										var d = choice.delta || {};
+										// 推理帧只记账，**绝不进正文**——那是模型的草稿，
+										// 不是给用户的答案，混进去会让 markdown 渲染把
+										// 半截思考当成回答排版。
+										if (typeof d.reasoning_content === 'string' && d.reasoning_content) {
+											rsn += d.reasoning_content;
+											// 只更新计数，不逐字渲染：一次能到 1.9 万字，
+											// 边收边画等于把上面那套节流重绘全白做了。
+											// 计数由 paint() 每 100ms 自己取，这里只赋值。
+											thinkChars = rsn.length;
+										}
+										var delta = d.content;
 										if (typeof delta === 'string' && delta) {
-											// 第一个 token 到了：等待状态结束，秒表停下
+											// 第一个正文 token 到了：等待状态结束，秒表停下
 											if (!acc) stopThink();
 											acc += delta;
 											// 只登记，不立刻画——合并到一帧里再渲染一次
@@ -977,7 +1082,20 @@ import { SITE_TITLE } from '../consts';
 							// 半截围栏/半截行内标记在这里全部按最终文本重算一遍。
 							cancelRender();
 							aiEl.classList.remove('is-streaming');
-							if (finishReply(aiEl, acc)) {
+							if (!acc && rsn) {
+								// 收到了思维链、没有正文。这**不是**「没有收到回复」——
+								// 收到了一大段，只是没等到答案，情况完全不同：
+								// 前者是网络/服务问题，重试有意义；这里是模型把预算
+								// 花在了推理上，原样重试多半还是同样的结果。
+								showReasoning(aiEl, rsn);
+								setNote(
+									finish === 'length'
+										? '回答被长度上限截断了：模型把预算用在了推理上。把问题拆小些，或再问一次。'
+										: '只收到思考过程，没有正文。再问一次试试。',
+									'warn',
+								);
+								scrollDown();
+							} else if (finishReply(aiEl, acc)) {
 								if (stopped) markStopped(aiEl);
 								updateActions();
 							} else {
@@ -997,7 +1115,13 @@ import { SITE_TITLE } from '../consts';
 									/* 流已经关了 */
 								}
 								aiEl.classList.remove('is-streaming');
-								if (finishReply(aiEl, acc)) {
+								// 在模型还在推理时点了停止：正文一个字都没有，
+								// 但那半截思维链是真实收到的内容，留着比把气泡
+								// 整个抹掉更诚实（用户能看出「它确实在动」）。
+								if (!acc && rsn) {
+									showReasoning(aiEl, rsn);
+									markStopped(aiEl);
+								} else if (finishReply(aiEl, acc)) {
 									markStopped(aiEl);
 									updateActions();
 								}
@@ -1155,11 +1279,28 @@ import { SITE_TITLE } from '../consts';
 </html>
 
 <style>
+	/* —— 全幅布局 ——
+	   整页只有一列内容（--col），.chat-bar / .chat-log / .chat-note 各自用
+	   **同一个 padding-inline** 把内容推到中间那一列去。
+
+	   为什么用 padding 而不是给元素加 max-width：.chat-log 是滚动容器，它自己
+	   必须占满视口宽度，滚动条才会贴在右缘，只有它的**内容盒**该收窄；而 padding
+	   收窄的正是内容盒，于是 flex 子元素的 align-self: flex-end（用户气泡）照样
+	   对齐到那一列的右缘，不用再包一层内层容器。
+
+	   高度必须是**确定的**（height，不是 min-height）：原来这里是 min-height:100dvh，
+	   body 高度便由内容决定 → 主轴没有确定尺寸 → main 上的 flex:1 / min-height:0
+	   全部落空 → .chat-log 不自己滚，而是整页长出去把输入框顶出视口
+	   （实测 900px 视口里文档高 1335px）。改成确定高度后 .chat-log 才真的成为
+	   滚动容器，页面本身不滚。 */
 	body.chat-page {
-		min-height: 100vh;
-		min-height: 100dvh;
+		height: 100vh;
+		height: 100dvh;
+		overflow: hidden;
 		display: flex;
 		flex-direction: column;
+		--col: 760px;
+		--gutter: clamp(1em, 4vw, 2em);
 	}
 
 	/* min-height: 0 是必须的：flex 子元素默认 min-height:auto，
@@ -1172,12 +1313,21 @@ import { SITE_TITLE } from '../consts';
 		display: flex;
 		flex-direction: column;
 		width: 100%;
-		max-width: 900px;
-		margin: 0 auto;
-		padding: clamp(0.7em, 2vw, 1.3em) clamp(0.7em, 2vw, 1em);
+		max-width: none;
+		margin: 0;
+		padding: 0;
 	}
 
-	/* —— 对话区外壳 —— */
+	/* —— 顶栏：终端标题栏去掉后就剩这两个控件 —— */
+	.chat-bar {
+		display: flex;
+		justify-content: flex-end;
+		padding: 0.6em max(var(--gutter), calc((100% - var(--col)) / 2)) 0;
+	}
+
+	/* —— 对话区外壳 ——
+	   不再是卡片：边框、圆角、阴影、底色全部去掉，只剩 flex 布局职责。
+	   保留这个元素是因为 .chat-keypanel 靠它做 position:relative 的定位祖先。 */
 	.chat-shell {
 		position: relative;
 		flex: 1;
@@ -1185,47 +1335,9 @@ import { SITE_TITLE } from '../consts';
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
-		background: var(--bg-panel);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-lg);
 	}
 
-	.chat-head {
-		display: flex;
-		align-items: center;
-		gap: 0.6em;
-		padding: 0.6em 0.9em;
-		background: rgba(255, 255, 255, 0.03);
-		border-bottom: 1px solid var(--border);
-	}
-	.dots {
-		display: inline-flex;
-		gap: 5px;
-		flex-shrink: 0;
-	}
-	.dots i {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--red);
-	}
-	.dots i:nth-child(2) {
-		background: var(--accent);
-	}
-	.dots i:nth-child(3) {
-		background: var(--green);
-	}
-	.chat-title {
-		font-family: var(--mono);
-		font-size: 0.72rem;
-		color: rgb(var(--gray));
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 	.chat-acts {
-		margin-left: auto;
 		display: flex;
 		gap: 0.25em;
 	}
@@ -1253,18 +1365,25 @@ import { SITE_TITLE } from '../consts';
 		border-color: rgba(63, 185, 80, 0.35);
 	}
 
-	/* —— 消息区 —— */
+	/* —— 消息区 ——
+	   滚动条留在视口右缘（容器占满宽度），正文靠 padding-inline 收到中间一列。
+	   gap 从 0.6em 拉到 1.4em：助手是全宽正文、用户是气泡，之前挨太近，
+	   一轮问答和下一轮之间几乎看不出分界。 */
 	.chat-log {
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 0.6em;
-		padding: clamp(0.8em, 2.5vw, 1.4em) clamp(0.8em, 3vw, 1.6em);
+		gap: 1.4em;
+		/* 下内边距 = .chat-dock 骑进来的那 3.6em，保证最后一行能滚到渐隐带之上 */
+		padding: clamp(1em, 3vw, 1.6em) max(var(--gutter), calc((100% - var(--col)) / 2)) 3.6em;
 		scrollbar-width: thin;
 	}
+	/* 空态：只有它一个子元素时，auto 外边距吃掉全部剩余空间→垂直居中；
+	   一旦有消息，auto 归零，它就跟普通块一样从顶部排。 */
 	.chat-empty {
+		margin-block: auto;
 		color: rgb(var(--gray));
 		font-size: 0.9rem;
 		line-height: 1.8;
@@ -1313,14 +1432,25 @@ import { SITE_TITLE } from '../consts';
 		outline-offset: 2px;
 	}
 
-	/* —— 提示 —— */
+	/* —— 提示 ——
+	   下外边距不是随手给的。.chat-dock 用 margin-top:-3.6em 往上骑，而它自己的
+	   padding-top 是 2.4em —— 净效果是 pill 的顶边落在**这一行下边缘上方 1.2em**
+	   处。所以下外边距必须大于 1.2em，否则提示条最后一行会被输入框压住。
+	   原来这里是 0.5em，实测最后一行文字被切掉一半（截图 /tmp/fix-fallback.png）。
+	   2.4em 留出 1.2em 净空。
+	   宽度跟着 --col 走，和 pill 左右对齐——它是输入框的旁注，不该比输入框宽。 */
 	.chat-note {
-		margin: 0 clamp(0.8em, 3vw, 1.6em) 0.5em;
+		width: min(var(--col), calc(100% - 2 * var(--gutter)));
+		margin: 0 auto 2.4em;
 		padding: 0.5em 0.7em;
 		border-radius: 8px;
 		font-size: 0.75rem;
 		line-height: 1.6;
 		border: 1px solid;
+		/* 抬到 .chat-dock（z-index:2）之上：上面那 2.4em 之外，dock 的
+		   渐隐盒子还会盖住提示条底下 1.2em，不抬的话那一条会被压暗。 */
+		position: relative;
+		z-index: 3;
 	}
 	.chat-note--info {
 		color: var(--green);
@@ -1333,38 +1463,60 @@ import { SITE_TITLE } from '../consts';
 		background: var(--accent-soft);
 	}
 
-	/* —— 输入区 —— */
+	/* —— 输入区（悬浮 pill）——
+	   .chat-dock 是铺满整行的外壳，负责「骑进消息区 + 上方渐隐」；
+	   .chat-form 才是中间那颗 760px 的圆角 pill。两件事不能合并成一个盒子：
+	   渐隐要跨满宽度，pill 只有一列宽。
+
+	   负 margin-top 让它往消息区里骑 3.6em：滚到底时最后一行会从输入框后面
+	   淡出，而不是被一条硬边切断。.chat-log 的 padding-bottom 就是照着
+	   这个 3.6em 配的，两个数要一起改。 —— */
+	.chat-dock {
+		position: relative;
+		z-index: 2;
+		margin-top: -3.6em;
+		padding: 2.4em var(--gutter) var(--gutter);
+		background: linear-gradient(to bottom, transparent, var(--bg) 62%);
+	}
 	.chat-form {
 		display: flex;
 		align-items: flex-end;
 		gap: 0.5em;
-		padding: 0.7em clamp(0.8em, 3vw, 1.6em) 0.9em;
-		border-top: 1px solid var(--border);
-		background: rgba(255, 255, 255, 0.02);
+		width: min(var(--col), 100%);
+		margin: 0 auto;
+		padding: 0.5em;
+		background: var(--bg-elevated);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-md);
+		transition: border-color var(--duration-fast) ease;
+	}
+	/* 焦点在输入框上时整颗 pill 一起亮边——比只亮 textarea 那半截干净 */
+	.chat-form:focus-within {
+		border-color: var(--accent-border);
 	}
 	.chat-form textarea {
 		flex: 1;
 		min-width: 0;
 		resize: none;
-		height: 44px;
+		height: 40px;
 		max-height: 140px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		padding: 0.65em 0.8em;
+		background: none;
+		border: none;
+		padding: 0.55em 0.6em;
 		color: rgb(var(--gray-dark));
 		font-family: var(--sans);
 		font-size: 0.92rem;
 		line-height: 1.5;
 	}
+	/* 边框和焦点样式都归 pill 管，textarea 自己不画 */
 	.chat-form textarea:focus {
 		outline: none;
-		border-color: var(--accent-border);
 	}
 	.chat-form button {
 		flex-shrink: 0;
-		width: 44px;
-		height: 44px;
+		width: 40px;
+		height: 40px;
 		border-radius: 10px;
 		border: 1px solid var(--accent-border);
 		background: var(--accent-soft);
@@ -1517,16 +1669,17 @@ import { SITE_TITLE } from '../consts';
 	}
 
 	@media (max-width: 720px) {
-		/* 窄屏上让对话区吃满，不留卡片边距 */
-		main.chat-main {
-			padding: 0;
-			max-width: none;
+		/* 已经是全幅了，没有卡片要收——这里只把两侧留白收窄。
+		   --col(760px) 在窄屏上够不着，max() 会自动落到 --gutter 那一支。 */
+		body.chat-page {
+			--gutter: 0.85em;
 		}
-		.chat-shell {
-			border-radius: 0;
-			border-left: none;
-			border-right: none;
-			border-bottom: none;
+		.chat-dock {
+			margin-top: -2.6em;
+			padding-top: 1.6em;
+		}
+		.chat-log {
+			padding-bottom: 2.6em;
 		}
 	}
 </style>
@@ -1574,6 +1727,23 @@ import { SITE_TITLE } from '../consts';
 		max-width: 100%;
 		color: rgb(var(--gray-dark));
 		line-height: 1.8;
+	}
+
+	/* 助手角色标记。全幅布局下助手是一列没有边框的裸文本，加一个小标记
+	   给眼睛一个落脚点——长回答里也能一眼找到每轮回答的起点。
+	   节点是 JS 造的（见 addBubble），所以这条必须在全局样式里带着 .chat-page。 */
+	.chat-page .chat-role {
+		display: flex;
+		align-items: center;
+		gap: 0.4em;
+		margin-bottom: 0.45em;
+		font-family: var(--mono);
+		font-size: 11.5px;
+		line-height: 1;
+		color: rgb(var(--gray));
+	}
+	.chat-page .chat-role-dot {
+		color: var(--green);
 	}
 
 	/* ===== 助手正文（markdown 渲染结果）=====
@@ -1770,6 +1940,40 @@ import { SITE_TITLE } from '../consts';
 		.chat-page .chat-spin > span {
 			animation: none;
 		}
+	}
+
+	/* ---------- 只收到思维链时的思考过程（见 showReasoning） ---------- */
+	/* 默认折叠：summary 是原生 <details> 的，展开/收起不跑一行 JS。 */
+	.chat-page .chat-reasoning {
+		margin-top: 0.7em;
+	}
+	.chat-page .chat-reasoning > summary {
+		cursor: pointer;
+		font-family: var(--mono);
+		font-size: 11.5px;
+		line-height: 1.6;
+		color: rgb(var(--gray));
+	}
+	.chat-page .chat-reasoning > summary:hover,
+	.chat-page .chat-reasoning[open] > summary {
+		color: var(--accent);
+	}
+	.chat-page .chat-reasoning-body {
+		margin-top: 0.5em;
+		padding-left: 0.9em;
+		border-left: 2px solid var(--border);
+		color: rgb(var(--gray));
+		font-size: 0.85rem;
+		line-height: 1.75;
+		/* 思维链动辄上万字。不给上限它会把整页撑开，把输入框顶下去；
+		   给了上限就在块内自己滚，「展开看原因」不会变成一次版面灾难。 */
+		max-height: 20em;
+		overflow-y: auto;
+		/* 纯文本（textContent），换行和缩进都得自己保：思维链里
+		   分段和列表缩进全是靠 \n 和空格的，压平就没法读了。 */
+		white-space: pre-wrap;
+		/* 但连续的长 token（比如一整行 URL 或没空格的标识符）不能撑破列宽 */
+		overflow-wrap: anywhere;
 	}
 
 	/* ---------- 停止 / 重新生成 / 复制 ---------- */

@@ -1105,7 +1105,7 @@ td {
 	line-height: 1.7;
 }
 /* 终端标题栏：macOS 红黄绿圆点 + 语言名（attr(data-language)） */
-.post-body .astro-code,
+.post-body .astro-code::before,
 .chat-page .astro-code::before {
 	content: attr(data-language);
 	display: flex;
@@ -1126,7 +1126,7 @@ td {
 	background-repeat: no-repeat;
 }
 /* 代码区：横向滚动（标题栏保持不动）、不折行、舒适行高 */
-.post-body .astro-code,
+.post-body .astro-code > code,
 .chat-page .astro-code > code {
 	display: block;
 	min-width: 0;
@@ -1139,21 +1139,21 @@ td {
 	color: rgb(var(--gray-dark));
 }
 /* 代码区滚动条微美化 */
-.post-body .astro-code,
+.post-body .astro-code > code::-webkit-scrollbar,
 .chat-page .astro-code > code::-webkit-scrollbar {
 	height: 8px;
 }
-.post-body .astro-code,
+.post-body .astro-code > code::-webkit-scrollbar-thumb,
 .chat-page .astro-code > code::-webkit-scrollbar-thumb {
 	background: var(--border);
 	border-radius: 8px;
 	border: 2px solid #010409;
 }
-.post-body .astro-code,
+.post-body .astro-code > code::-webkit-scrollbar-thumb:hover,
 .chat-page .astro-code > code::-webkit-scrollbar-thumb:hover {
 	background: #4a5059;
 }
-.post-body .astro-code,
+.post-body .astro-code > code::-webkit-scrollbar-track,
 .chat-page .astro-code > code::-webkit-scrollbar-track {
 	background: transparent;
 }
@@ -1178,6 +1178,9 @@ td {
 #edit-form input[type="text"],
 #edit-form textarea,
 .edit-form input[type="text"],
+/* 密码框只有 /admin/ 的登录表单用。加进来是因为不加的话它会保留浏览器默认样式
+   （深色主题上一个白底凹框），而全站其它输入框都是这套皮肤。 */
+.edit-form input[type="password"],
 .edit-form textarea,
 .edit-form select {
 	width: 100%;
@@ -1191,9 +1194,10 @@ td {
 	font-family: inherit;
 	transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
-/* 全站只有这一个下拉框（新建面板里选归档分区）。不加样式的话，深色主题上
-   会突兀地出现一个系统默认的白底控件。appearance: none 之后自己画一个箭头。
-   放在共享规则之后：优先级相同（0,1,1），靠后来居上盖掉上面的 background: var(--bg)。 */
+/* `.edit-form` 里的下拉框（新建面板选归档分区、刷题页编辑浮层里改章节）。不加样式的话，
+   深色主题上会突兀地出现一个系统默认的白底控件。appearance: none 之后自己画一个箭头。
+   放在共享规则之后：优先级相同（0,1,1），靠后来居上盖掉上面的 background: var(--bg)。
+   （刷题页侧边栏那几个筛选下拉不走这里，它们有 quiz.astro 自己的 scoped 样式。） */
 .edit-form select {
 	appearance: none;
 	cursor: pointer;
@@ -1236,7 +1240,7 @@ td {
 	color: rgb(var(--gray));
 }
 
-/* 正文编辑器（只在 CONTENT_EDIT=1 的构建里渲染出来，四个分区共用） */
+/* 正文编辑器（只在登录后渲染出来，四个分区共用） */
 .body-edit-bar {
 	display: flex;
 	justify-content: flex-end;
@@ -1251,10 +1255,12 @@ td {
 	resize: vertical;
 }
 
-/* ===== 新建内容（只在 CONTENT_EDIT=1 的构建里渲染出来） =====
+/* ===== 新建内容（只在登录后渲染出来） =====
    样式必须写在 global.css：组件里的 <style> 会被打进全站 CSS chunk，
    即使组件根本不渲染也照样泄漏（早先那个悬浮聊天窗就是这么漏的）。
-   这批规则虽然也一样进全站 chunk，但至少不会被误当成「只在编辑构建生效」的东西。 */
+   这批规则也一样进全站 chunk——所以未登录页面的产物里**搜得到这些类名**。
+   想验证「未登录看不到编辑器」要 grep HTML 标记（`class="new-fab"`），
+   别 grep 裸类名，否则会看到一条假失败。见 DEPLOY.md 第九节。 */
 .new-fab {
 	position: fixed;
 	/* 放左下角：和导航抽屉（左侧滑出，z-index 350）不抢位置，
@@ -1924,4 +1930,180 @@ html.js [data-reveal-grid] .card.is-in {
 		opacity: 1;
 		translate: 0 0;
 	}
+}
+
+/* ==========================================================================
+   浅色主题（`html.theme-light`）—— 目前只有刷题页用
+   ==========================================================================
+
+   2026-09-25 用户要求：刷题页换成浅色、现代、动效顺畅的界面，原话是
+   「可以和整站风格完全不同」。整站是深色终端风，所以这一页是**唯一的例外**。
+
+   落地机制是**只重定义 CSS 变量**：全站样式 95% 走 `:root` 那几个 token，
+   把这套 token 在 `html.theme-light` 上换一遍就等于整体换皮，不用去改任何一条
+   既有规则。剩下的 5%（硬编码的颜色）在下半段逐条覆盖。
+
+   ⚠️ 几条纪律：
+
+   1. **范围只有这个类**。别的页面不挂 `theme-light`，一个像素都不会变。
+      刷题页怎么挂上的：`BaseLayout` 的 `theme` prop（见 quiz.astro 顶部）。
+   2. **不要动 `.chat-page` 的代码块皮肤**。下面覆盖 `.astro-code`（终端窗格）时
+      全靠 `html.theme-light` 前缀把范围收在浅色页里，聊天页那套一个字没改。
+   3. 变量名保持和深色主题**一一对应**，别在这里新造 token——
+      新造的名字深色主题没有，写样式时就会分不清哪些是两套都认的。
+
+   —— 为什么这些值是这个值 ——
+
+   - 底色不用纯白：画布 `#f5f7fb`（极浅冷灰蓝），卡片才是纯白。靠这层微差
+     让白卡片「浮」起来，而不是靠一圈浓边框。
+   - 文字不用纯黑：`#0f172a`（深靛）做标题、`#334155` 做正文。
+     纯黑在浅底上笔画发死，而且和主色（靛蓝）不在一个色系里。
+   - 主色是电光靛 `#5b4bf5`：对白 5.6:1，够深，**能当正文色用**——
+     浅色主题里主色常常要担起链接、按钮文字，不能只是「好看的高亮」。
+     深色主题那个 `#e3b341` 换到白底上只有 1.9:1，是**看不清**的，必须换掉。
+   - 阴影带冷调（rgba(15,23,42,…)）而不是纯黑：纯黑投影在浅底上显脏。
+   - 「会 / 不会」的绿和红都比深色主题那对更深（`#047857` / `#dc2626`）：
+     它们要压在**白底**上，深色主题那两个（#3fb950 / #f85149）是给深底配的，
+     白底上分别只有 2.2:1 和 3.6:1，读不清。
+   ========================================================================== */
+
+html.theme-light {
+	color-scheme: light;
+
+	/* 文字阶（RGB 三元组，和深色主题同一套名字） */
+	--black: 15, 23, 42; /* 标题：深靛 */
+	--gray-dark: 51, 65, 85; /* 正文 */
+	--gray: 100, 116, 139; /* 次要文字（对白 4.8:1） */
+	--gray-light: 226, 232, 240; /* 边框 / 浅底 */
+	--text: rgb(var(--gray-dark));
+
+	/* 面 */
+	--bg: #f5f7fb;
+	--bg-panel: #ffffff;
+	--bg-elevated: #f8faff;
+	--border: #e4e8f2;
+	--border-soft: rgba(15, 23, 42, 0.06);
+
+	/* 主色 */
+	--accent: #5b4bf5;
+	--accent-soft: rgba(91, 75, 245, 0.08);
+	--accent-border: rgba(91, 75, 245, 0.28);
+	--accent-hover: #6d5cff;
+	--accent-dark: #4338ca;
+
+	/* 语义色 */
+	--green: #047857;
+	--red: #dc2626;
+
+	--shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 2px 6px rgba(15, 23, 42, 0.05);
+	--shadow-md: 0 12px 32px -14px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.05);
+	--shadow-lg: 0 28px 64px -24px rgba(15, 23, 42, 0.3), 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+/* —— 顶栏 ——
+   Header.astro 里那条背景是硬编码的深色（和 --bg 对齐），
+   `html.theme-light body > header` = (0,1,2)，压得住它 scoped 的
+   `header[data-astro-cid-*]` = (0,1,1)，而且不必关心两个 css 文件的先后。
+   写成 body > header 而不是 header：刷题页里那个 <header class="quiz-head">
+   也是 header，不加这层会被一起涂白（它在 main 里，不是 body 的直接子级）。 */
+html.theme-light body > header {
+	background: rgba(255, 255, 255, 0.82);
+}
+
+/* 顶部阅读进度条：深色主题那根是绿的，浅色页里跟着主色走 */
+html.theme-light .scroll-progress {
+	background: linear-gradient(90deg, rgba(91, 75, 245, 0.5), var(--accent));
+	box-shadow: 0 0 8px rgba(91, 75, 245, 0.4);
+}
+
+/* —— 按钮 ——
+   深色主题那个 .btn 是「金色渐变 + 深色字」，在白底上是一块发亮的黄，
+   和浅色页的整套颜色打架。这里换成平涂主色 + 白字。 */
+html.theme-light .btn {
+	background: var(--accent);
+	color: #fff;
+	border-color: transparent;
+	box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+html.theme-light .btn:hover {
+	background: var(--accent-hover);
+	filter: none;
+	box-shadow: 0 6px 16px -6px rgba(91, 75, 245, 0.5);
+}
+html.theme-light .btn-ghost {
+	background: transparent;
+	color: var(--accent);
+	border-color: var(--accent-border);
+	box-shadow: none;
+}
+html.theme-light .btn-ghost:hover {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+
+/* —— chip（刷题 / 总览 / 导入题目）——
+   深色主题选中态是「金底 + 近黑字」（那个 #0d1117 是给黄底配的）。
+   白底上改成「靛底 + 白字」。 */
+html.theme-light .chip.active {
+	color: #fff;
+	border-color: var(--accent);
+	background: var(--accent);
+}
+
+/* —— 表单控件 ——
+   两处硬编码：下拉箭头那个 SVG 里的灰、以及聚焦光晕（原来是金色）。
+   箭头换成 --gray 同色（#64748b），光晕换成主色。 */
+html.theme-light .edit-form select {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+html.theme-light #edit-form input:focus,
+html.theme-light #edit-form textarea:focus,
+html.theme-light .edit-form input:focus,
+html.theme-light .edit-form textarea:focus,
+html.theme-light .edit-form select:focus {
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* —— 正文里那几处硬编码（答案就渲染在这套样式里，必须跟着变）—— */
+
+/* 链接下划线：深色主题是半透明金 */
+html.theme-light .post-body .prose a {
+	text-decoration-color: rgba(91, 75, 245, 0.35);
+}
+
+/* 表格表头 / 斑马纹：深色主题用「白上一层」提亮，浅色底上要反过来用「黑上一层」压暗 */
+html.theme-light .post-body .prose thead th {
+	background: rgba(15, 23, 42, 0.04);
+}
+html.theme-light .post-body .prose tbody tr:nth-child(even) {
+	background: rgba(15, 23, 42, 0.02);
+}
+
+/* —— 代码块 ——
+   深色主题那套是**终端窗格**（近黑底 #010409 + macOS 红黄绿圆点），
+   和浅色页放一起像贴了张黑胶布。
+   这里只做两件事：底换成浅色、圆点去掉——语言名那行留着，
+   它是信息（这是哪种语言），不是装饰。
+
+   ⚠️ 全部挂 `html.theme-light` 前缀，所以**聊天页那份终端皮肤一个字没动**
+   （它不在浅色页里，选择器压根匹配不到）。 */
+html.theme-light .post-body .astro-code {
+	background-color: #f8faff !important;
+	box-shadow: none;
+}
+html.theme-light .post-body .astro-code::before {
+	background-color: rgba(15, 23, 42, 0.03);
+	background-image: none;
+	padding-left: 1.1em;
+	text-transform: none;
+	letter-spacing: 0.02em;
+}
+html.theme-light .post-body .astro-code > code {
+	color: rgb(var(--gray-dark));
+}
+html.theme-light .post-body .astro-code > code::-webkit-scrollbar-thumb {
+	border-color: #f8faff;
+}
+html.theme-light .post-body .astro-code > code::-webkit-scrollbar-thumb:hover {
+	background: #cbd5e1;
 }

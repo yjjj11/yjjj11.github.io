@@ -1,0 +1,2171 @@
+---
+import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
+import BaseLayout from '../layouts/BaseLayout.astro';
+
+// 刷题页：一次一道题，先不给答案，自己判断「会 / 不会」。
+//
+// 这一页是**预渲染的静态壳**，题目全靠客户端 fetch /api/quiz/*（和 /chat/ 一个路子）。
+// 好处是整页代码里没有一句 SSR 特有逻辑，也就不需要往 astro.config.mjs 的
+// `astro:route:setup` 钩子里加任何规则——那个钩子是给编辑构建用的，和这里无关。
+//
+// ⚠️ 预渲染的代价：这一页**拿不到登录态**（中间件在 isPrerendered 时就返回了，
+// locals.admin 恒为 null）。所以「管理」入口是**客户端**问一次 /api/auth/me 再显示的。
+// 那只是个显示开关，不是安全边界——真正的门是 middleware.ts 的 GUARDED_QUIZ
+// 和每个 /api/quiz/admin/* 路由里的 requireAdmin，两个都在服务端。
+// 别为了「服务端直接渲染出管理按钮」把这一页改成 SSR：那会同时废掉
+// scripts/test-quiz-page.mjs（它读的就是 dist/client/quiz/index.html 这个静态文件）。
+//
+// 走 BaseLayout（而不是 /chat/ 那种自包含页面）：从刷题页要能靠抽屉走掉。
+//
+// MD 卡片的骨架**全部写在模板里**，脚本只做 innerHTML 赋值和 hidden 切换。
+// 这样固定部分能用 scoped <style>；只有两处需要全局规则：
+//   1. 服务端渲染回来的 markdown 后代（innerHTML 塞的，带不上 cid）
+//   2. 管理列表那些 <li>（createElement 建的，同样带不上 cid）
+// 两者都写在文件末尾那个 is:global 块里，并带 .quiz-page 前缀把范围收回本页。
+---
+<BaseLayout
+	title={`刷题 · ${SITE_TITLE}`}
+	description={SITE_DESCRIPTION}
+	footer={false}
+	theme="theme-light"
+>
+	<div class="quiz-page">
+		<!-- 页头：标题在左、「待补充 N 题」在右，同一行基线对齐。
+		     ⚠️ #quiz-overview 的**文案一个字都不能动**（它是回归网里的抓手：
+		     test-quiz-page.mjs §5 断言它恰好等于「待补充 8 题」，
+		     并且断言里面**没有**「已刷 / 正确率 / 次作答」——
+		     那三个数字是全局共用的计数器，挂在页头会被当成「我的刷题进度」，
+		     2026-09-24 特意拿掉的。别因为换了皮就把它加回来。） -->
+		<header class="quiz-head">
+			<h1>刷题</h1>
+			<p class="quiz-overview" id="quiz-overview">正在加载题库…</p>
+		</header>
+
+		<div class="quiz-layout">
+			<!-- 侧边栏：三个筛选常驻，第四档「答案」只在总览里出现（对所有人一样）。
+			     「刷题 / 总览」这个开关本身**对所有人可见**——总览是公开的（2026-09-25），
+			     只有导入题目 / 改答案 / 删题才要登录。
+			     窄屏时整块落到卡片上方（见 @media），和以前那一行筛选长得一样。 -->
+			<aside class="quiz-side">
+				<div class="quiz-filters">
+					<label>
+						<span>学科</span>
+						<select id="quiz-subject"><option value="">全部</option></select>
+					</label>
+					<label>
+						<span>题型</span>
+						<select id="quiz-kind"><option value="">全部</option></select>
+					</label>
+					<!-- 章节：选项由 overview() 的 chapters facet 现算——**没有第二份章节表**，
+					     更没有一个写死的「机组七章」。⚠️ 它是**按学科**列的（facets 跟着
+					     上面那个学科下拉走），因为章节本来就是学科自己的结构：
+					     选了「操作系统」就不该再看见机组那七章。换学科时脚本会把
+					     题型和章节一起清空（见 subjectSel 的 change）。顺序也由服务端算
+					     ——按「第N章」里的数字排，所以「第10章」不会插到「第2章」前面。 -->
+					<label>
+						<span>章节</span>
+						<select id="quiz-chapter"><option value="">全部</option></select>
+					</label>
+					<!-- 「答案」这一档只在总览模式里出现：它是列题用的筛选，
+					     刷题的人不需要（而且**所有人**都能切到总览，2026-09-25）。
+					     四个筛选共用侧边栏这一块，改的都是列表/题池。 -->
+					<label id="quiz-state-wrap" hidden>
+						<span>答案</span>
+						<select id="quiz-admin-state">
+							<option value="all">全部</option>
+							<option value="unanswered">只看没答案</option>
+							<option value="answered">只看有答案</option>
+						</select>
+					</label>
+				</div>
+
+				<!-- 刷题 / 总览 这个开关**对所有人常驻可见**（2026-09-25 起没有 hidden）：
+				     总览是公开的，未登录的访客也能列题、筛选、点开看渲染后的答案。
+				     里面真正要登录的只有两颗按钮——「导入题目」和浮层里的「修改答案」，
+				     它们由 /api/auth/me 的结果控制显隐（客户端显示开关，不是安全边界；
+				     真正的门是 middleware.ts 的 GUARDED_QUIZ 和路由里的 requireAdmin）。 -->
+				<div class="quiz-admin" id="quiz-admin">
+					<div class="quiz-modes">
+						<button type="button" class="chip active" id="quiz-mode-quiz">刷题</button>
+						<button type="button" class="chip" id="quiz-mode-admin">总览</button>
+						<!-- 和总览按钮同一行，但**只有登录后**才出现。
+						     导入表单本身是悬浮层，点了才出来（见页面底部的 .quiz-overlay）。 -->
+						<button type="button" class="chip" id="quiz-import-open" hidden>导入题目</button>
+					</div>
+				</div>
+			</aside>
+
+			<div class="quiz-main">
+				<div class="quiz-card" id="quiz-card" hidden>
+					<div class="quiz-meta">
+						<span class="quiz-badge" id="quiz-subject-badge"></span>
+						<span class="quiz-badge" id="quiz-kind-badge"></span>
+						<!-- 章节：分错了一眼就能看见（章节是人工维护的，不是笔记派生——
+						     理由见 quiz-db.ts 文件头） -->
+						<span class="quiz-badge" id="quiz-chapter-badge"></span>
+					</div>
+
+					<div class="quiz-question" id="quiz-question"></div>
+
+					<div class="quiz-actions">
+						<button type="button" class="quiz-btn quiz-btn--know" id="quiz-know">会</button>
+						<button type="button" class="quiz-btn quiz-btn--dont" id="quiz-dont">不会</button>
+						<button type="button" class="quiz-btn quiz-btn--next" id="quiz-next" hidden>下一题</button>
+					</div>
+
+					<div class="quiz-answer" id="quiz-answer" hidden>
+						<div class="quiz-answer-label">答案</div>
+						{/* 复用详情页那套正文排版：global.css 里的规则挂在 `.post-body .prose` 上，
+						    所以要两层都写。**不加 note-body**——那会给每个 h3 套金色底，是笔记页
+						    专用的，答案里也不该出现 h3。这样换来的是一百多行排版一行都不用重写。 */}
+						<div class="post-body">
+							<div class="prose markdown" id="quiz-answer-body"></div>
+						</div>
+						{/* 手工导入的题没有出处，脚本会把整个 p 藏掉（sourceOf 的 url 为 null） */}
+						<p class="quiz-source" id="quiz-source-wrap">
+							出自 <a id="quiz-source" href="#"></a>
+						</p>
+					</div>
+
+					{/* 「这题还没答案」的提示。⚠️ 它在 .quiz-answer **外面**——用户明确要求
+					     「答案显示框为空，并在**框外**提示」。
+					     没答案的题现在也抽得到（见 quiz-db.ts 的 drawQuestion），这时
+					     #quiz-answer 照常露出来但是空的，这句话在它下面单独占一行。
+					     总览浮层里也有一条同款（#quiz-item-empty，同一个 .quiz-empty-note 样式）。 */}
+					<p class="quiz-empty-note" id="quiz-empty-note" hidden>管理员还没有设置答案</p>
+				</div>
+
+				<!-- 总览模式的右侧**只有题目列表**（对所有人开放）。导入和编辑都是悬浮层
+				     （见页面底部），点了才出来——这样列表始终是这一屏的主体，
+				     不会被两个大表单挤到看不见。侧边栏那几个筛选驱动这个列表。 -->
+				<section class="quiz-admin-panel" id="quiz-admin-panel" hidden>
+					<div class="quiz-admin-head">
+						<h2 id="quiz-admin-count">题目</h2>
+						<button type="button" class="btn btn-ghost" id="quiz-admin-refresh">刷新</button>
+					</div>
+
+					<ul class="quiz-admin-list" id="quiz-admin-list"></ul>
+					<div class="form-actions">
+						<button type="button" class="btn btn-ghost" id="quiz-admin-more" hidden>加载更多</button>
+					</div>
+					<p class="form-msg" id="quiz-admin-msg" role="status" aria-live="polite"></p>
+				</section>
+
+				<p class="quiz-note" id="quiz-note" role="status" aria-live="polite" hidden></p>
+			</div>
+		</div>
+
+		<!-- ————— 两个悬浮层 —————
+		     都放在 .quiz-page 里、.quiz-layout 外面（position:fixed 本来就脱离文档流，
+		     放哪儿都能盖住全屏；放在这里是为了让它们不受 grid 的 min-width 影响）。
+		     ⚠️ 这两个是 display:flex，`[hidden]` 那条 UA 规则压不住它们——
+		     页面末尾的 .quiz-page [hidden]{display:none!important} 就是为它们写的。 -->
+
+		<div class="quiz-overlay" id="quiz-import-overlay" hidden>
+			<div class="quiz-modal" role="dialog" aria-modal="true" aria-labelledby="quiz-import-title">
+				<div class="quiz-modal-head">
+					<h2 id="quiz-import-title">导入题目</h2>
+					<button type="button" class="quiz-modal-close" id="quiz-import-close" aria-label="关闭">×</button>
+				</div>
+				<form class="edit-form" id="quiz-import-form">
+					<div class="quiz-radios">
+						<label><input type="radio" name="quiz-import-mode" value="single" checked /> 单条</label>
+						<label><input type="radio" name="quiz-import-mode" value="bulk" /> 批量（粘贴 Markdown）</label>
+					</div>
+
+					<label for="quiz-import-subject">学科</label>
+					<input type="text" id="quiz-import-subject" list="quiz-subject-list" autocomplete="off" />
+					<datalist id="quiz-subject-list"></datalist>
+
+					<label for="quiz-import-kind">题型</label>
+					<input type="text" id="quiz-import-kind" list="quiz-kind-list" autocomplete="off" />
+					<datalist id="quiz-kind-list"></datalist>
+
+					<!-- 章节是必填的（路由就是这么校验的）。默认值跟着侧边栏那个下拉走，
+					     绝大多数导入都不用动它；留空的话，新题就落成「未分类」了。 -->
+					<label for="quiz-import-chapter">章节</label>
+					<input type="text" id="quiz-import-chapter" list="quiz-chapter-list" autocomplete="off" />
+					<datalist id="quiz-chapter-list"></datalist>
+
+					<label for="quiz-import-group">分组名（可留空）</label>
+					<input type="text" id="quiz-import-group" placeholder="手动导入" autocomplete="off" />
+
+					<div id="quiz-import-single">
+						<label for="quiz-import-question">题干</label>
+						<input type="text" id="quiz-import-question" autocomplete="off" />
+						<label for="quiz-import-answer">答案（可以留空，之后在列表里补）</label>
+						<textarea id="quiz-import-answer" rows="6" spellcheck="false"></textarea>
+					</div>
+
+					<div id="quiz-import-bulk" hidden>
+						<label for="quiz-import-text">粘贴 Markdown：每道题用 <code>### 标题</code> 或 <code>++标题</code> 起头</label>
+						<textarea id="quiz-import-text" rows="12" spellcheck="false"
+							placeholder={'### 第一题的题干\n答案正文……\n\n++第二题的题干（++ 也行）\n> **待补充**'}></textarea>
+					</div>
+
+					<div class="form-actions">
+						<button type="submit" class="btn" id="quiz-import-submit">导入</button>
+					</div>
+					<p class="form-msg" id="quiz-import-msg" role="status" aria-live="polite"></p>
+				</form>
+			</div>
+		</div>
+
+		<!-- 这一层有**两态**（2026-09-25）：
+		     「看」——题干 + md 渲染后的答案（#quiz-item-view）。**所有人**点列表里的一条看到的是它；
+		     「改」——原来的编辑器（#quiz-edit-form）。只有 canAdmin 才点得开，
+		     入口是答案框标题行右边那颗「修改答案」（#quiz-edit-toggle，只在登录后显示）。
+		     ⚠️ id 留着 quiz-edit-* 没改：它是回归网里的一整族抓手，为了改名去动二十几条断言
+		     不划算，而且这一层**确实**还是那个编辑浮层，只是多了一个只读的默认态。 -->
+		<div class="quiz-overlay" id="quiz-edit-overlay" hidden>
+			<div class="quiz-modal" role="dialog" aria-modal="true" aria-labelledby="quiz-edit-title">
+				<div class="quiz-modal-head">
+					<h2 id="quiz-edit-title">题目</h2>
+					<button type="button" class="quiz-modal-close" id="quiz-edit-close" aria-label="关闭">×</button>
+				</div>
+				<p class="quiz-admin-q" id="quiz-edit-question"></p>
+
+				<!-- 「看」这一态。答案块刻意**整块复用**卡片那套标记（.quiz-answer + .post-body
+				     + .prose.markdown）：这样子只需要一套排版，global.css 里那一百多行
+				     `.post-body .prose` 和下面 `.quiz-page .quiz-answer .prose` 一条都不用新写。 -->
+				<div class="quiz-item-view" id="quiz-item-view" hidden>
+					<div class="quiz-answer">
+						<!-- 标题行摊成左右两端，右边那颗「修改答案」才叫「在答案框**旁边**」。
+						     它是这一屏唯一要登录的东西：未登录时恒 hidden。 -->
+						<div class="quiz-answer-label quiz-answer-label--row">
+							<span>答案</span>
+							<button type="button" class="btn btn-ghost" id="quiz-edit-toggle" hidden>修改答案</button>
+						</div>
+						<div class="post-body">
+							<div class="prose markdown" id="quiz-item-answer"></div>
+						</div>
+						<!-- 和卡片里那条同一个规矩：手工导入的题没有出处、没答案的题也不显示，
+						     两种都是整行藏掉（初始就藏着，拿到 /api/quiz/item 的结果才可能露出来） -->
+						<p class="quiz-source" id="quiz-item-source-wrap" hidden>
+							出自 <a id="quiz-item-source" href="#"></a>
+						</p>
+					</div>
+					<!-- 框**外**那句提示，和卡片里的 #quiz-empty-note 同一个样式、同一句文案 -->
+					<p class="quiz-empty-note" id="quiz-item-empty" hidden>管理员还没有设置答案</p>
+					<!-- 拉 /api/quiz/item 失败时的提示。公开的一份，和编辑器的 #quiz-edit-msg 分开：
+					     访客根本不进编辑器，他那边出的事得有个地方说。 -->
+					<p class="form-msg" id="quiz-item-msg" role="status" aria-live="polite"></p>
+				</div>
+
+				<form class="edit-form" id="quiz-edit-form" hidden>
+					<!-- 章节**改一下就存**（change 事件即发请求），不和答案一起提交：
+					     它和答案改动无关，混在一个「保存」里会让人分不清哪个动作没生效。 -->
+					<label for="quiz-edit-chapter">章节（改一下就存）</label>
+					<select id="quiz-edit-chapter"></select>
+
+					<label for="quiz-edit-answer">答案（Markdown）</label>
+					<textarea id="quiz-edit-answer" rows="14" spellcheck="false"></textarea>
+					<div class="form-actions">
+						<button type="submit" class="btn" id="quiz-edit-save">保存</button>
+						<button type="button" class="btn btn-ghost" id="quiz-edit-revert" hidden>恢复笔记原文</button>
+						<button type="button" class="btn btn-ghost" id="quiz-edit-delete" hidden>删除这道题</button>
+					</div>
+					<p class="form-msg" id="quiz-edit-msg" role="status" aria-live="polite"></p>
+				</form>
+			</div>
+		</div>
+	</div>
+
+	<!--
+		脚本用 is:inline，和 chat.astro / BodyEditor 保持一致：
+		内联脚本 jsdom 会真的执行，那套「真跑真点」的验证能直接用在刷题页上。
+		代价是不经打包器，所以这里必须写浏览器能直接吃的 JS（不能有 TS 语法）。
+	-->
+	<script is:inline>
+		(function () {
+			var card = document.getElementById('quiz-card');
+			if (!card) return;
+
+			var overviewEl = document.getElementById('quiz-overview');
+			var noteEl = document.getElementById('quiz-note');
+			var subjectSel = document.getElementById('quiz-subject');
+			var kindSel = document.getElementById('quiz-kind');
+			var chapterSel = document.getElementById('quiz-chapter');
+			var qEl = document.getElementById('quiz-question');
+			var aEl = document.getElementById('quiz-answer');
+			var aBody = document.getElementById('quiz-answer-body');
+			var srcEl = document.getElementById('quiz-source');
+			var srcWrap = document.getElementById('quiz-source-wrap');
+			// 「管理员还没有设置答案」——在 .quiz-answer **外面**（用户要求的「框外提示」）
+			var emptyNote = document.getElementById('quiz-empty-note');
+			var subjectBadge = document.getElementById('quiz-subject-badge');
+			var kindBadge = document.getElementById('quiz-kind-badge');
+			var chapterBadge = document.getElementById('quiz-chapter-badge');
+			var knowBtn = document.getElementById('quiz-know');
+			var dontBtn = document.getElementById('quiz-dont');
+			var nextBtn = document.getElementById('quiz-next');
+
+			// 总览相关（#quiz-admin 那个块对所有人可见，不再需要 JS 开关，
+			// 所以没有 adminBox 这个引用了）
+			var stateWrap = document.getElementById('quiz-state-wrap');
+			var modeQuizBtn = document.getElementById('quiz-mode-quiz');
+			var modeAdminBtn = document.getElementById('quiz-mode-admin');
+			var stateSel = document.getElementById('quiz-admin-state');
+			var adminPanel = document.getElementById('quiz-admin-panel');
+			var adminList = document.getElementById('quiz-admin-list');
+			var adminCount = document.getElementById('quiz-admin-count');
+			var adminMsg = document.getElementById('quiz-admin-msg');
+			var moreBtn = document.getElementById('quiz-admin-more');
+			var refreshBtn = document.getElementById('quiz-admin-refresh');
+			var subjectList = document.getElementById('quiz-subject-list');
+			var kindList = document.getElementById('quiz-kind-list');
+			var chapterList = document.getElementById('quiz-chapter-list');
+
+			var importOpenBtn = document.getElementById('quiz-import-open');
+			var importOverlay = document.getElementById('quiz-import-overlay');
+			var importCloseBtn = document.getElementById('quiz-import-close');
+			var importForm = document.getElementById('quiz-import-form');
+			var importSubmit = document.getElementById('quiz-import-submit');
+			var importMsg = document.getElementById('quiz-import-msg');
+			var importSubject = document.getElementById('quiz-import-subject');
+			var importKind = document.getElementById('quiz-import-kind');
+			var importChapter = document.getElementById('quiz-import-chapter');
+			var importGroup = document.getElementById('quiz-import-group');
+			var importQuestion = document.getElementById('quiz-import-question');
+			var importAnswer = document.getElementById('quiz-import-answer');
+			var importText = document.getElementById('quiz-import-text');
+			var importSingle = document.getElementById('quiz-import-single');
+			var importBulk = document.getElementById('quiz-import-bulk');
+
+			var editOverlay = document.getElementById('quiz-edit-overlay');
+			var editForm = document.getElementById('quiz-edit-form');
+			var editTitle = document.getElementById('quiz-edit-title');
+			var editQuestion = document.getElementById('quiz-edit-question');
+			var editAnswer = document.getElementById('quiz-edit-answer');
+			var editChapter = document.getElementById('quiz-edit-chapter');
+			var editSave = document.getElementById('quiz-edit-save');
+			var editRevert = document.getElementById('quiz-edit-revert');
+			var editDelete = document.getElementById('quiz-edit-delete');
+			var editClose = document.getElementById('quiz-edit-close');
+			var editMsg = document.getElementById('quiz-edit-msg');
+
+			// 浮层里的「看」那一态（对所有人）＋那颗只有登录后才出现的「修改答案」
+			var itemView = document.getElementById('quiz-item-view');
+			var itemAnswer = document.getElementById('quiz-item-answer');
+			var itemSource = document.getElementById('quiz-item-source');
+			var itemSourceWrap = document.getElementById('quiz-item-source-wrap');
+			var itemEmpty = document.getElementById('quiz-item-empty');
+			var itemMsg = document.getElementById('quiz-item-msg');
+			var editToggle = document.getElementById('quiz-edit-toggle');
+
+			// 当前题的 id —— 「下一题」要把它带回去，好让服务端别紧接着重复同一道
+			var currentId = null;
+			// 一次只发一个请求。它同时挡住「双击按钮」和「回车+点击同时触发」
+			var busy = false;
+
+			// 有没有管理界面（/api/auth/me 的答案）。**只管显示**，鉴权在服务端。
+			var canAdmin = false;
+			// 是不是在管理模式。管理模式里那几个筛选驱动的是**列表**，不是抽题。
+			var adminMode = false;
+			// 列表已经加载到第几条（翻页用）和总数
+			var adminOffset = 0;
+			// 正在编辑哪一道
+			var editing = null;
+			// 最近一次 facet 里的章节清单。下拉 / datalist / 编辑浮层的选项都从这儿来，
+			// 页面里**没有第二份章节表**——库里有哪几章由 overview() 现算。
+			var lastChapters = [];
+
+			function setNote(msg, kind) {
+				noteEl.textContent = msg || '';
+				noteEl.className = 'quiz-note' + (kind ? ' quiz-note--' + kind : '');
+				noteEl.hidden = !msg;
+			}
+
+			// 页头这一行**只留题库自己的状态**：还有多少题没补答案。
+			//
+			// 「已刷 N/M」「正确率 X%」「共 N 次作答」都拿掉了（2026-09-24）。理由不只是
+			// 「不想显示」——那两个计数器是**所有访客共用的一份**（见 AGENTS.md），
+			// 挂在页头很容易被当成「我的刷题进度」，本来就是个会误导人的数字。
+			// 服务端还在照常记账（times / correct 两列没动），只是不再往页面上吐。
+			//
+			// 题全补完了就没有可说的了，整行藏掉——留个空 <p> 会白占一行高度。
+			function paintOverview(s) {
+				if (!s) return;
+				var pending = s.total - s.ready;
+				overviewEl.textContent = pending > 0 ? '待补充 ' + pending + ' 题' : '';
+				overviewEl.hidden = pending <= 0;
+			}
+
+			// 下拉只在选项真的变了才重建：每次抽题都重建会把已经展开的下拉和焦点顶掉
+			var filled = {};
+			function fillSelect(sel, key, list) {
+				if (!list) return;
+				// ⚠️ 指纹里用 f.total，和下面填进去的数字保持同一个口径。
+				// 用 ready 的话会出现「总数涨了、可刷数没变」→ 指纹没变 → 下拉不刷新，
+				// 界面上那个数字就停在旧值上。
+				var sig = list
+					.map(function (f) {
+						return f.name + ':' + f.total;
+					})
+					.join('|');
+				if (filled[key] === sig) return;
+				filled[key] = sig;
+
+				var want = sel.value;
+				while (sel.options.length > 1) sel.remove(1);
+				list.forEach(function (f) {
+					var o = document.createElement('option');
+					o.value = f.name;
+					// 括号里是**题数总数**，不是「可刷」的数（2026-09-25 改的）。
+					// 理由是没答案的题现在也抽得到（见 quiz-db.ts 的 drawQuestion），
+					// 所以能抽到的池子就是全部——数字得和它一致，
+					// 不然「第3章 存储系统（12）」会让人以为这一章只有 12 道。
+					// 「还有多少题没补答案」由页头那行「待补充 N 题」单独说（它数的是 ready = 0）。
+					o.textContent = f.name + '（' + f.total + '）';
+					sel.appendChild(o);
+				});
+				sel.value = want;
+				if (sel.value !== want) sel.value = ''; // 选中的学科没题了就退回「全部」
+			}
+
+			// 导入表单里学科/题型的候选项。用 datalist 而不是 select：新学科、
+			// 新题型本来就该能直接敲进去（服务端不做白名单，见 quiz-admin-import.ts）。
+			function fillDatalist(dl, list) {
+				if (!list) return;
+				while (dl.firstChild) dl.removeChild(dl.firstChild);
+				list.forEach(function (f) {
+					var o = document.createElement('option');
+					o.value = f.name;
+					dl.appendChild(o);
+				});
+			}
+
+			// 编辑浮层里那个章节下拉：选项 = 常量「未分类」+ 最近一次 facets。
+			// 当前值不在里面时兜底插一条——不然 <select> 会把 value 落回第一项，
+			// 一打开浮层就等于悄悄改了这道题的章节。
+			function fillChapterSelect(current) {
+				while (editChapter.options.length) editChapter.remove(0);
+				var names = ['未分类'];
+				lastChapters.forEach(function (f) {
+					if (names.indexOf(f.name) < 0) names.push(f.name);
+				});
+				if (current && names.indexOf(current) < 0) names.push(current);
+				names.forEach(function (n) {
+					var o = document.createElement('option');
+					o.value = n;
+					o.textContent = n;
+					editChapter.appendChild(o);
+				});
+				editChapter.value = current || '未分类';
+			}
+
+			function setAsking(on) {
+				knowBtn.disabled = !on;
+				dontBtn.disabled = !on;
+			}
+
+			// 让换题的那一下有个入场动效（CSS 里那条 .quiz-card.is-swap，见样式段末尾）。
+			//
+			// 为什么不是「CSS 自己搞定」：动画只在**类名从无到有**的那一刻开始播。
+			// 直接 classList.add 一次之后，往后每次换题类名一直在，浏览器认为
+			// 什么都没变，第二道题开始就再也不动了。
+			// 所以要 摘掉 → 读一次 offsetWidth 强制重排 → 再加回去。
+			// 中间那次重排不能省：浏览器会把同一个任务里的「摘了又加」合并掉，
+			// 不重排的话等于没摘过，动画照样不播。
+			//
+			// jsdom 里 offsetWidth 恒为 0、动画也不跑，但这一行不会抛异常
+			// （回归测试跑的就是 jsdom，见 scripts/test-quiz-page.mjs）。
+			function replayCard() {
+				card.classList.remove('is-swap');
+				void card.offsetWidth;
+				card.classList.add('is-swap');
+			}
+
+			function next() {
+				if (busy || adminMode) return;
+				busy = true;
+				setNote('');
+				setAsking(false);
+
+				fetch('/api/quiz/next', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						subject: subjectSel.value || undefined,
+						kind: kindSel.value || undefined,
+						chapter: chapterSel.value || undefined,
+						lastId: currentId || undefined,
+					}),
+				})
+					.then(function (r) {
+						return r.json();
+					})
+					.then(function (j) {
+						busy = false;
+						// 请求飞在路上时切到管理模式了：别再把卡片翻出来盖住管理面板
+						if (adminMode) return;
+						if (j.error) {
+							setNote(j.error, 'warn');
+							return;
+						}
+						paintOverview(j.stats);
+						fillSelect(subjectSel, 'subject', j.subjects);
+						fillSelect(kindSel, 'kind', j.kinds);
+						fillSelect(chapterSel, 'chapter', j.chapters);
+						lastChapters = j.chapters || [];
+
+						if (!j.question) {
+							currentId = null;
+							card.hidden = true;
+							setNote('这个筛选下没有可刷的题了。', 'warn');
+							return;
+						}
+
+						currentId = j.question.id;
+						qEl.innerHTML = j.question.html;
+						subjectBadge.textContent = j.question.subject;
+						kindBadge.textContent = j.question.kind;
+						chapterBadge.textContent = j.question.chapter || '';
+
+						// 换题时把上一题的答案彻底清掉，免得残留答案一闪而过。
+						// 出处那一行也必须一起藏：这题还没作答，不该显示上一题的出处。
+						// ⚠️ 「还没设置答案」那句也必须跟着换题一起清，否则上一题留下的
+						// 提示会挂在一道**有答案**的题下面（等答案出来才被 answer() 收掉）。
+						aEl.hidden = true;
+						aBody.innerHTML = '';
+						emptyNote.hidden = true;
+						// 只清 textContent 不够——留着 href 的话点「下一题」再答一道
+						// 手工导入的题，上一题的链接会挂在这一题上
+						srcEl.textContent = '';
+						srcEl.removeAttribute('href');
+						srcWrap.hidden = true;
+						nextBtn.hidden = true;
+						knowBtn.hidden = false;
+						dontBtn.hidden = false;
+						setAsking(true);
+						card.hidden = false;
+						replayCard();
+					})
+					.catch(function () {
+						busy = false;
+						setAsking(true);
+						setNote('网络异常，请重试', 'warn');
+					});
+			}
+
+			function answer(knew) {
+				if (busy || !currentId || adminMode) return;
+				busy = true;
+				// 点下去就先把两个按钮锁住：这一下会真的写库，不能重复提交
+				setAsking(false);
+				setNote('');
+
+				fetch('/api/quiz/answer', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ id: currentId, knew: knew }),
+				})
+					.then(function (r) {
+						return r.json();
+					})
+					.then(function (j) {
+						busy = false;
+						if (adminMode) return;
+						if (j.error) {
+							setNote(j.error, 'warn');
+							setAsking(true);
+							return;
+						}
+						if (j.ready) {
+							aBody.innerHTML = j.answerHtml;
+							emptyNote.hidden = true;
+						} else {
+							// ready = 0（管理员还没填答案）：框**照常露出来但是空的**，
+							// 提示走**框外**那条 #quiz-empty-note。
+							// ⚠️ 不能改成 aEl.hidden = true：键盘那一段是靠 `!aEl.hidden`
+							// 判断「已经答过了、空格 = 下一题」的，把框藏掉空格会走错分支
+							// （变成再判一次「会」），这道题会被重复计两次。
+							aBody.innerHTML = '';
+							emptyNote.hidden = false;
+						}
+						// 手工导入的题没有出处（url 为 null）：整行藏掉。
+						// 不能只把 href 置空——a.href = null 会变成字面量 "null" 这个相对地址。
+						// 没答案的题也不显示出处：空框下面挂一条「出自 XX」除了让人以为
+						// 漏渲染了别的什么都没有。
+						if (j.ready && j.source && j.source.url) {
+							srcEl.textContent = j.source.title;
+							srcEl.href = j.source.url;
+							srcWrap.hidden = false;
+						} else {
+							srcWrap.hidden = true;
+						}
+						aEl.hidden = false;
+						paintOverview(j.stats);
+
+						knowBtn.hidden = true;
+						dontBtn.hidden = true;
+						nextBtn.hidden = false;
+						nextBtn.focus();
+					})
+					.catch(function () {
+						busy = false;
+						setAsking(true);
+						setNote('网络异常，请重试', 'warn');
+					});
+			}
+
+			// ——————————————————————————————————————————————————————
+			// 管理
+			// ——————————————————————————————————————————————————————
+
+			function setAdminMsg(msg, isError) {
+				adminMsg.textContent = msg || '';
+				adminMsg.className = 'form-msg' + (isError ? ' error' : '');
+			}
+
+			function setEditMsg(msg, isError) {
+				editMsg.textContent = msg || '';
+				editMsg.className = 'form-msg' + (isError ? ' error' : '');
+			}
+
+			// 「看」那一态的提示（拉 /api/quiz/item 失败时说一句）。
+			// 和编辑器的 setEditMsg 分开：访客根本不进编辑器，他那边出的事得有地方说。
+			function setItemMsg(msg, isError) {
+				itemMsg.textContent = msg || '';
+				itemMsg.className = 'form-msg' + (isError ? ' error' : '');
+			}
+
+			function setImportMsg(msg, isError) {
+				importMsg.textContent = msg || '';
+				importMsg.className = 'form-msg' + (isError ? ' error' : '');
+			}
+
+			// 统一处理「发请求 → 拿 {ok, status, data}」这一段。
+			// 401 单独说一句：会话过期时给「请先登录」比给一个 HTTP 码有用得多。
+			function adminFetch(url, opts, done) {
+				fetch(url, opts)
+					.then(function (r) {
+						return r
+							.json()
+							.catch(function () {
+								return {};
+							})
+							.then(function (data) {
+								return { ok: r.ok, status: r.status, data: data };
+							});
+					})
+					.then(function (r) {
+						if (r.status === 401) {
+							// ⚠️ 401 只是「会话过期」，**不等于该关掉总览**：列表是公开的
+							// （/api/quiz/list 谁都能读），把人踢出总览是没道理的。
+							// 以前这里会 adminBox/adminPanel 一起藏掉、把卡片翻出来，
+							// 那是在「总览只有管理员能看」的前提下写的，现在过头了。
+							// 收起来的只是**要登录的那两颗按钮**。
+							canAdmin = false;
+							importOpenBtn.hidden = true;
+							editToggle.hidden = true;
+							setNote('登录已过期，刷新页面重新登录。', 'warn');
+							return;
+						}
+						done(r);
+					})
+					.catch(function () {
+						setAdminMsg('网络异常，请重试', true);
+					});
+			}
+
+			// append=false 时清空重建，true 时往后面接（翻页）。
+			// 翻页不重建整个列表，否则滚动位置会跳回去。
+			function renderList(rows, append) {
+				if (!append) while (adminList.firstChild) adminList.removeChild(adminList.firstChild);
+				rows.forEach(function (row) {
+					var li = document.createElement('li');
+					li.className = 'quiz-admin-item' + (row.ready ? '' : ' quiz-admin-item--todo');
+
+					var btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'quiz-admin-pick';
+
+					var qt = document.createElement('span');
+					qt.className = 'quiz-admin-qt';
+					// textContent 而不是 innerHTML：题干是任意文本，而且 createElement
+					// 出来的节点本来就吃不到 scoped 样式里的 markdown 排版
+					qt.textContent = row.question;
+
+					// 章节：列表里要能直接看见，不然「按章节筛出来的对不对」没法核对
+					var ch = document.createElement('span');
+					ch.className = 'quiz-admin-ch';
+					ch.textContent = row.chapter || '未分类';
+
+					var tag = document.createElement('span');
+					tag.className = 'quiz-admin-tag';
+					// mine 是「答案是我自己填的」，ready 是「有没有答案」。
+					// 手工导入的题也算已填（只要粘进来的那段有实质内容）。
+					// 「我填的」只有登录后才有意义——总览对所有人开放，访客看到的
+					// 该是「有答案」（那不是他填的）。
+					tag.textContent = row.mine && canAdmin ? '我填的' : row.ready ? '有答案' : '没答案';
+
+					btn.appendChild(qt);
+					btn.appendChild(ch);
+					btn.appendChild(tag);
+					btn.addEventListener('click', function () {
+						openItem(row);
+					});
+
+					li.appendChild(btn);
+					adminList.appendChild(li);
+				});
+			}
+
+			function loadList(append) {
+				// ⚠️ 这里以前是 `if (!canAdmin) return;`——总览只有管理员能看的时候是对的，
+				// 现在会让**访客的总览永远是空的**。改成只在刷题模式里不发请求。
+				if (!adminMode) return;
+				adminOffset = append ? adminOffset : 0;
+				var url =
+					'/api/quiz/list?offset=' +
+					adminOffset +
+					'&subject=' +
+					encodeURIComponent(subjectSel.value) +
+					'&kind=' +
+					encodeURIComponent(kindSel.value) +
+					'&chapter=' +
+					encodeURIComponent(chapterSel.value) +
+					'&state=' +
+					encodeURIComponent(stateSel.value);
+
+				adminFetch(url, undefined, function (r) {
+					if (!r.ok) {
+						setAdminMsg(r.data.error || '加载失败（' + r.status + '）', true);
+						return;
+					}
+					var d = r.data;
+					renderList(d.rows, append);
+
+					adminOffset = d.offset + d.rows.length;
+					adminCount.textContent = '共 ' + d.total + ' 题';
+					moreBtn.hidden = adminOffset >= d.total;
+					moreBtn.textContent = '加载更多（已显示 ' + adminOffset + '/' + d.total + '）';
+					setAdminMsg(d.total ? '' : '这个筛选下没有题。', false);
+
+					// 侧边栏那几个下拉和导入表单的候选都跟着刷新：
+					// 刚导入的题可能带来新的学科/题型/章节，不刷就选不到。
+					fillSelect(subjectSel, 'subject', d.subjects);
+					fillSelect(kindSel, 'kind', d.kinds);
+					fillSelect(chapterSel, 'chapter', d.chapters);
+					// 导入表单那几个 datalist 用的也是这份 facets，所以它们跟着**侧边栏
+					// 选中的学科**走：侧边栏筛在机组时，章节那一栏建议的就是机组的七章。
+					// 是 datalist 不是 select（能直接敲新名字，服务端不做白名单），
+					// 所以这层耦合只是「建议不全」，不会拦住导入新学科的题。
+					fillDatalist(subjectList, d.subjects);
+					fillDatalist(kindList, d.kinds);
+					fillDatalist(chapterList, d.chapters);
+					lastChapters = d.chapters || [];
+					paintOverview(d.stats);
+				});
+			}
+
+			// —— 浮层的两态：看（所有人）/ 改（登录后）——
+
+			// 切到「看」。editForm 收起来，这样两态永远只有一个露在外面。
+			function showItemView() {
+				itemView.hidden = false;
+				editForm.hidden = true;
+				editTitle.textContent = '题目';
+				// 「修改答案」是这一屏唯一要登录的东西
+				editToggle.hidden = !canAdmin;
+			}
+
+			// 点列表里的一条：先打开「看」那一态，再异步把 md 渲染好的答案拉回来。
+			//
+			// 题干**不渲染**：先用 textContent 顶上（纯文本兜底，不闪空），一直留着。
+			// 用户要的是「点题目后跳出 md 渲染之后的**答案**」，题干本来就是一行字。
+			//
+			// ⚠️ 列表是连着点的，慢响应一定会晚到：每次打开递增一个序号，回来先比对，
+			// 不一致就整个丢弃——否则上一道的答案会盖到刚点开的那道题上。
+			var itemSeq = 0;
+			function openItem(row) {
+				editing = row;
+				var token = (itemSeq += 1);
+
+				editQuestion.textContent = row.question;
+				showItemView();
+				itemAnswer.innerHTML = '';
+				itemSource.textContent = '';
+				itemSource.removeAttribute('href');
+				itemSourceWrap.hidden = true;
+				itemEmpty.hidden = true;
+				setItemMsg('加载中…');
+				editOverlay.hidden = false;
+				// 不调 scrollIntoView：聚焦本身就会把它滚进视野，而 jsdom 没有实现
+				// 那个方法，调了会在回归里抛异常（真浏览器里两行等价）。
+				editClose.focus();
+
+				fetch('/api/quiz/item', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ id: row.id }),
+				})
+					.then(function (r) {
+						return r
+							.json()
+							.catch(function () {
+								return {};
+							});
+					})
+					.then(function (j) {
+						if (token !== itemSeq) return; // 迟到的响应，丢掉
+						if (j.error) {
+							setItemMsg(j.error, true);
+							return;
+						}
+						if (j.ready) {
+							itemAnswer.innerHTML = j.answerHtml;
+							itemEmpty.hidden = true;
+						} else {
+							// 和卡片里同一个规矩：框露出来但是空的，提示在**框外**
+							itemAnswer.innerHTML = '';
+							itemEmpty.hidden = false;
+						}
+						if (j.ready && j.source && j.source.url) {
+							itemSource.textContent = j.source.title;
+							itemSource.href = j.source.url;
+							itemSourceWrap.hidden = false;
+						} else {
+							itemSourceWrap.hidden = true;
+						}
+						setItemMsg('');
+					})
+					.catch(function () {
+						if (token !== itemSeq) return;
+						// 网络不通也留着题干（它本来就是 textContent），给一句话就够
+						setItemMsg('网络异常，答案没加载出来。', true);
+					});
+			}
+
+			// 切到「改」。入口只有那颗 #quiz-edit-toggle。
+			// 这里再挡一道 canAdmin：按钮本来就只有登录后才露出来（真浏览器里点不到），
+			// 但用 devtools 把 hidden 去掉就能点开一个必然 401 的编辑器，白让人困惑。
+			// 真正的门当然还是在服务端。
+			function openEditorForm() {
+				if (!canAdmin || !editing) return;
+				var row = editing;
+				itemView.hidden = true;
+				editForm.hidden = false;
+				editTitle.textContent = '改答案';
+				// 预填的必须是**看到的那份**：填过就是我填的，没填过就是笔记原文
+				editAnswer.value = row.mine ? row.manual_answer : row.answer;
+				fillChapterSelect(row.chapter);
+				editRevert.hidden = !row.mine;
+				editRevert.textContent = row.origin === 'manual' ? '撤销我填的答案' : '恢复笔记原文';
+				// 删是**不可逆**的，所以每次重新打开都要求重新确认一遍——
+				// 上一次留下的「再点一次确认」状态不能跨题留下来
+				delete editDelete.dataset.armed;
+				editDelete.textContent = '删除这道题';
+				editDelete.hidden = row.origin !== 'manual';
+				setEditMsg('');
+				editAnswer.focus();
+			}
+
+			function closeEditor() {
+				editing = null;
+				// 序号往前推一格，把还在飞的那个响应作废
+				itemSeq += 1;
+				editOverlay.hidden = true;
+				setEditMsg('');
+				setItemMsg('');
+			}
+
+			function setMode(admin) {
+				adminMode = admin;
+				modeQuizBtn.className = 'chip' + (admin ? '' : ' active');
+				modeAdminBtn.className = 'chip' + (admin ? ' active' : '');
+				// 「导入题目」和总览按钮同一行，但**只在登录后 + 总览里**出现：
+				// 刷题模式点上它没有任何意义，未登录点它只会拿到 401。
+				// 总览本身对所有人开放，所以这里不再跟 canAdmin 之外的任何东西挂钩。
+				importOpenBtn.hidden = !admin || !canAdmin;
+				stateWrap.hidden = !admin;
+				adminPanel.hidden = !admin;
+				// 两个悬浮层一律收起来：切模式时留着一个是纯粹的意外
+				closeEditor();
+				closeImport();
+				setNote('');
+				if (admin) {
+					card.hidden = true;
+					loadList(false);
+				} else {
+					setAdminMsg('');
+					currentId = null;
+					next();
+				}
+			}
+
+			knowBtn.addEventListener('click', function () {
+				answer(true);
+			});
+			dontBtn.addEventListener('click', function () {
+				answer(false);
+			});
+			nextBtn.addEventListener('click', next);
+
+			// 换筛选等于换一个题池，lastId 不该跟过去。
+			// 管理模式里这三个下拉驱动的是**列表**，走的是同一组参数。
+			//
+			// ⚠️ 换学科要**顺手清掉题型和章节**：这两个下拉的候选项是按学科列的
+			// （服务端 overview 的 facets 跟着 subject 走，理由见 quiz-db.ts），
+			// 所以「第3章 存储系统」在操作系统里根本不存在。不清的话会带着一个
+			// 新学科里没有的值去查，列表空着、而下拉自己会悄悄退回「全部」——
+			// 界面和请求对不上。清在这里而不是等响应回来再纠正：只发一次请求。
+			// 章节跟着学科清，不跟着题型清——题型是横着切的（一章里有各种题型），
+			// 章节则是学科自己的结构。
+			subjectSel.addEventListener('change', function () {
+				kindSel.value = '';
+				chapterSel.value = '';
+				if (adminMode) {
+					loadList(false);
+					return;
+				}
+				currentId = null;
+				next();
+			});
+			kindSel.addEventListener('change', function () {
+				if (adminMode) {
+					loadList(false);
+					return;
+				}
+				currentId = null;
+				next();
+			});
+			chapterSel.addEventListener('change', function () {
+				if (adminMode) {
+					loadList(false);
+					return;
+				}
+				currentId = null;
+				next();
+			});
+
+			// 键盘：刷题页没有键盘会很难用（一次练习要按几十下）。
+			// 1 = 会、2 = 不会、空格/回车 = 下一题。
+			document.addEventListener('keydown', function (e) {
+				if (e.metaKey || e.ctrlKey || e.altKey) return;
+				var tag = e.target && e.target.tagName;
+				if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+				// 管理模式里这些快捷键一概不生效：那里全是输入框，
+				// 按 1/2 想打字却把题判了「会 / 不会」是最糟的意外
+				if (adminMode) return;
+
+				if (!aEl.hidden) {
+					if (e.key === ' ' || e.key === 'Enter') {
+						e.preventDefault();
+						next();
+					}
+					return;
+				}
+				if (card.hidden) return;
+				if (e.key === '1') {
+					e.preventDefault();
+					answer(true);
+				} else if (e.key === '2') {
+					e.preventDefault();
+					answer(false);
+				}
+			});
+
+			// —— 管理模式的事件 ——
+
+			modeQuizBtn.addEventListener('click', function () {
+				setMode(false);
+			});
+			modeAdminBtn.addEventListener('click', function () {
+				setMode(true);
+			});
+			stateSel.addEventListener('change', function () {
+				loadList(false);
+			});
+			refreshBtn.addEventListener('click', function () {
+				loadList(false);
+			});
+			moreBtn.addEventListener('click', function () {
+				loadList(true);
+			});
+
+			function openImport() {
+				setImportMsg('');
+				// 默认把侧边栏当前选的学科/题型/章节带过去——绝大多数导入都跟着当前筛选走
+				if (!importSubject.value) importSubject.value = subjectSel.value;
+				if (!importKind.value) importKind.value = kindSel.value;
+				// 章节和上面两个不一样，**每次都跟着侧边栏走**：它是封闭取值集合，
+				// 侧边栏选了哪一章就该导进哪一章；沿用「上一批填的那章」很容易把新题
+				// 悄悄分错（侧边栏换了、框里还是旧值）。侧边栏是「全部」时保留框里的值，
+				// 免得手挑好的章节被清掉——反正它是必填，空着也提交不了。
+				if (chapterSel.value) importChapter.value = chapterSel.value;
+				importOverlay.hidden = false;
+				importQuestion.focus();
+			}
+
+			function closeImport() {
+				importOverlay.hidden = true;
+				setImportMsg('');
+			}
+
+			importOpenBtn.addEventListener('click', openImport);
+			importCloseBtn.addEventListener('click', closeImport);
+
+			// 点遮罩（而不是弹窗本身）关掉，Esc 也关。两个悬浮层都走这一套：
+			// 不点关闭按钮就没法退出的浮层是最容易被骂的那种交互。
+			function dismissOnBackdrop(overlay, close) {
+				overlay.addEventListener('click', function (e) {
+					if (e.target === overlay) close();
+				});
+			}
+			dismissOnBackdrop(importOverlay, closeImport);
+			dismissOnBackdrop(editOverlay, closeEditor);
+
+			document.addEventListener('keydown', function (e) {
+				if (e.key !== 'Escape') return;
+				if (!editOverlay.hidden) closeEditor();
+				else if (!importOverlay.hidden) closeImport();
+			});
+
+			// 单条 / 批量切换
+			Array.prototype.forEach.call(
+				importForm.querySelectorAll('input[name="quiz-import-mode"]'),
+				function (radio) {
+					radio.addEventListener('change', function () {
+						var bulk = radio.value === 'bulk' && radio.checked;
+						importSingle.hidden = bulk;
+						importBulk.hidden = !bulk;
+						setImportMsg('');
+					});
+				},
+			);
+
+			importForm.addEventListener('submit', function (e) {
+				e.preventDefault();
+				var bulk = importForm.querySelector('input[name="quiz-import-mode"]:checked').value === 'bulk';
+				var payload = {
+					mode: bulk ? 'bulk' : 'single',
+					subject: importSubject.value.trim(),
+					kind: importKind.value.trim(),
+					// 章节是必填的，服务端也会拦一道（留空 = 新题落成「未分类」）
+					chapter: importChapter.value.trim(),
+					group: importGroup.value.trim() || undefined,
+				};
+				if (bulk) payload.text = importText.value;
+				else {
+					payload.question = importQuestion.value.trim();
+					payload.answer = importAnswer.value;
+				}
+
+				setImportMsg('导入中…', false);
+				importSubmit.disabled = true;
+
+				adminFetch(
+					'/api/quiz/admin/import',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify(payload),
+					},
+					function (r) {
+						importSubmit.disabled = false;
+						if (!r.ok) {
+							setImportMsg(r.data.error || '导入失败（' + r.status + '）', true);
+							return;
+						}
+						setImportMsg('导入成功，共 ' + r.data.imported + ' 题。', false);
+						// 只清内容，留着学科/题型/章节/分组——连着导几批是常态
+						importQuestion.value = '';
+						importAnswer.value = '';
+						importText.value = '';
+						loadList(false);
+					},
+				);
+			});
+
+			editClose.addEventListener('click', closeEditor);
+			// 「修改答案」：从「看」切到「改」。未登录时这颗按钮是 hidden 的
+			// （由 showItemView 按 canAdmin 设），点不到；真按到了服务端也会拦。
+			editToggle.addEventListener('click', openEditorForm);
+
+			editForm.addEventListener('submit', function (e) {
+				e.preventDefault();
+				if (!editing) return;
+				var answer = editAnswer.value;
+				// 空答案用「撤销」而不是「保存」表达：save 走的是「我填了答案」这条路，
+				// 存个空串进去会让这题变成 ready=1 但答案是空的，刷题时凭空出现一道没答案的题
+				if (!answer.trim()) {
+					setEditMsg('答案不能为空。要退回原文请点旁边的撤销按钮。', true);
+					return;
+				}
+
+				setEditMsg('保存中…', false);
+				editSave.disabled = true;
+				adminFetch(
+					'/api/quiz/admin/edit',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ action: 'save', id: editing.id, answer: answer }),
+					},
+					function (r) {
+						editSave.disabled = false;
+						if (!r.ok) {
+							setEditMsg(r.data.error || '保存失败（' + r.status + '）', true);
+							return;
+						}
+						// 存完就关掉并刷新列表：这题已经归到「已填」那一档，
+						// 在「只看没答案」的筛选里它就该消失——这就是要的反馈
+						closeEditor();
+						setAdminMsg('已保存。', false);
+						loadList(false);
+					},
+				);
+			});
+
+			editRevert.addEventListener('click', function () {
+				if (!editing) return;
+				setEditMsg('处理中…', false);
+				editRevert.disabled = true;
+				adminFetch(
+					'/api/quiz/admin/edit',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ action: 'revert', id: editing.id }),
+					},
+					function (r) {
+						editRevert.disabled = false;
+						if (!r.ok) {
+							setEditMsg(r.data.error || '撤销失败（' + r.status + '）', true);
+							return;
+						}
+						closeEditor();
+						setAdminMsg('已退回原文。', false);
+						loadList(false);
+					},
+				);
+			});
+
+			editDelete.addEventListener('click', function () {
+				if (!editing) return;
+				// 删不是「保存」，是不可逆的：先问一句。不用 confirm()——
+				// 它在某些环境里被禁掉，而且那是个阻塞对话框，在移动端很难看
+				if (!editDelete.dataset.armed) {
+					editDelete.dataset.armed = '1';
+					editDelete.textContent = '再点一次确认删除';
+					setEditMsg('删了就没了（只对导入的题有效）。', true);
+					return;
+				}
+				setEditMsg('删除中…', false);
+				editDelete.disabled = true;
+				adminFetch(
+					'/api/quiz/admin/edit',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ action: 'delete', id: editing.id }),
+					},
+					function (r) {
+						editDelete.disabled = false;
+						delete editDelete.dataset.armed;
+						editDelete.textContent = '删除这道题';
+						if (!r.ok) {
+							setEditMsg(r.data.error || '删除失败（' + r.status + '）', true);
+							return;
+						}
+						closeEditor();
+						setAdminMsg('已删除。', false);
+						loadList(false);
+					},
+				);
+			});
+
+			// 章节**改一下就存**：它和答案无关，混进「保存」里会让人分不清哪个动作生效了
+			// （也正因为如此，这里没有「保存章节」按钮）。
+			// 失败要把下拉拨回原值——界面上不能停着一个其实没写进库的章节。
+			editChapter.addEventListener('change', function () {
+				if (!editing) return;
+				var row = editing;
+				var chapter = editChapter.value;
+				if (chapter === row.chapter) return;
+
+				setEditMsg('保存中…', false);
+				adminFetch(
+					'/api/quiz/admin/edit',
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ action: 'chapter', id: row.id, chapter: chapter }),
+					},
+					function (r) {
+						if (!r.ok) {
+							fillChapterSelect(row.chapter);
+							setEditMsg(r.data.error || '改章节失败（' + r.status + '）', true);
+							return;
+						}
+						// 同步本地那一行，免得再点开还是旧的；列表重拉一次，
+						// 新的章节会立刻出现在侧边栏下拉里
+						row.chapter = chapter;
+						setEditMsg('章节已改成「' + chapter + '」', false);
+						loadList(false);
+					},
+				);
+			});
+
+			// 登录态先问一次。失败就当作未登录——这是个显示开关，
+			// 猜错的代价只是那两颗按钮不出现，不会让人绕过任何东西。
+			//
+			// ⚠️ 这里**不再**碰 adminBox.hidden：刷题 / 总览 那个开关对所有人可见
+			// （模板里的 #quiz-admin 已经没有 hidden 了）。登录多出来的只有
+			// 「导入题目」和浮层里的「修改答案」。
+			fetch('/api/auth/me')
+				.then(function (r) {
+					return r.json();
+				})
+				.then(function (j) {
+					canAdmin = !!(j && j.authed);
+					if (!canAdmin) return;
+					// 这个探测可能比用户点「总览」还慢，所以补齐当时已经该露出来的按钮
+					if (adminMode) {
+						importOpenBtn.hidden = false;
+						if (editing) editToggle.hidden = false;
+					}
+				})
+				.catch(function () {});
+
+			next();
+		})();
+	</script>
+
+	<style>
+		.quiz-page {
+			max-width: 62rem;
+			margin: 0 auto;
+		}
+		.quiz-head {
+			margin-bottom: var(--space-5);
+		}
+		.quiz-head h1 {
+			margin: 0 0 var(--space-2);
+			font-size: 1.6em;
+			color: rgb(var(--black));
+		}
+		.quiz-overview {
+			margin: 0;
+			font-size: 0.88em;
+			color: rgb(var(--gray));
+			/* 数字会变（待补充 34 题 → 33 题），等宽字形免得整行抖 */
+			font-variant-numeric: tabular-nums;
+		}
+
+		/* 侧边栏 15rem 固定宽，主栏吃剩下的。minmax(0, 1fr) 是必须的：
+		   用 1fr 的话主栏里超宽的东西（长代码块）会把整列撑破。
+		   15rem 是 2026-09-25 从 13rem 加的：侧边栏改成白面板之后有了内边距，
+		   原来的宽度会把下拉里的「第3章 存储系统（23）」截掉一截。
+		   ⚠️ 这个宽度**必须写在窄屏那条 @media 之前**（就在下面不远处）：
+		   媒体查询里的 `grid-template-columns: 1fr` 和这条优先级相同，
+		   靠源码顺序决胜负——把宽度写到文件末尾那个「浅色主题」段里的话，
+		   它会反过来盖掉窄屏规则，手机上侧边栏就不折行了。 */
+		.quiz-layout {
+			display: grid;
+			grid-template-columns: 15rem minmax(0, 1fr);
+			gap: var(--space-6);
+			align-items: start;
+		}
+		.quiz-side {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-5);
+		}
+
+		.quiz-filters {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-3);
+		}
+		/* 四个筛选（学科 / 题型 / 章节 / 答案）共用这一套皮。答案那一档是同一个 label，
+		   只是多了个 id 用来整块显示/隐藏，所以不需要额外的选择器。 */
+		.quiz-filters label {
+			display: flex;
+			flex-direction: column;
+			gap: 4px;
+			font-size: 0.86em;
+			color: rgb(var(--gray));
+		}
+		.quiz-filters select {
+			width: 100%;
+			font: inherit;
+			font-size: 1em;
+			padding: 0.3em 0.5em;
+			color: rgb(var(--gray-dark));
+			background: var(--bg-elevated);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-sm);
+		}
+		.quiz-filters select:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 1px;
+		}
+
+		.quiz-admin {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-3);
+			padding-top: var(--space-4);
+			border-top: 1px solid var(--border);
+		}
+		/* 刷题 / 管理 / 导入题目 三颗 chip 同一行 */
+		.quiz-modes {
+			display: flex;
+			flex-wrap: wrap;
+			gap: var(--space-2);
+		}
+
+		/* 卡片就是普通块级流：标签 → 题干 → 按钮 → 答案，DOM 顺序 = 视觉顺序。
+		   用户要的是「题目那张卡片高一点，会 / 不会 落在右下角」——
+		   高度靠 .quiz-question 的 min-height 撑出来，按钮靠 justify-content: flex-end 贴右缘。
+		   ⚠️ 别再改成网格把按钮和标签并到一行：那样按钮会跑到卡片的**右上角**去
+		   （2026-09-24 试过，被退回来了）。 */
+		.quiz-card {
+			padding: var(--space-6);
+			background: var(--bg-panel);
+			border: 1px solid var(--border);
+			border-radius: 20px;
+			box-shadow: var(--shadow-md);
+		}
+		.quiz-meta {
+			display: flex;
+			flex-wrap: wrap;
+			gap: var(--space-2);
+			margin-bottom: var(--space-4);
+		}
+		.quiz-badge {
+			padding: 2px 9px;
+			font-size: 0.75em;
+			color: var(--accent);
+			background: var(--accent-soft);
+			border: 1px solid var(--accent-border);
+			border-radius: 999px;
+		}
+		.quiz-question {
+			/* 题目区垫一块固定高度：卡片因此「长一点」，「会 / 不会」也就落到它底部的
+			   右端，而不是紧贴着题干那一行。一行的小题有这块余地，长题自然撑开。
+			   ≈5 行题干的高度（题干 1.26em × 1.72 行高 ≈ 22px/行 ≈ 112px）。
+			   ⚠️ 这个数字**改这里**，别在文件末尾那段浅色块里再写一遍——两处声明
+			   同一个属性，改了一处忘了另一处，看代码的人分不出哪个是准的。
+			   回归网只断言 ≥ 4rem（§2），所以放宽是安全的，收紧到 4rem 以下才会红。 */
+			min-height: 7rem;
+			margin-bottom: var(--space-5);
+			font-size: 1.26em;
+			line-height: 1.72;
+			letter-spacing: -0.011em;
+			color: rgb(var(--black));
+		}
+		.quiz-actions {
+			display: flex;
+			flex-wrap: wrap;
+			/* 贴卡片右下角。卡片是块级流，上面那段高度由 .quiz-question 的 min-height 撑着，
+			   所以这一行自然落在底部，右端对齐。 */
+			justify-content: flex-end;
+			gap: var(--space-3);
+		}
+
+		.quiz-btn {
+			padding: 0.5em 1.6em;
+			font: inherit;
+			font-size: 0.92em;
+			color: rgb(var(--gray-dark));
+			background: var(--bg-elevated);
+			border: 1px solid var(--border);
+			border-radius: var(--radius);
+			cursor: pointer;
+			transition:
+				border-color var(--duration-fast) var(--ease-out),
+				background var(--duration-fast) var(--ease-out);
+		}
+		.quiz-btn:hover:not(:disabled) {
+			border-color: var(--accent-border);
+			background: var(--accent-soft);
+		}
+		.quiz-btn:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 2px;
+		}
+		.quiz-btn:disabled {
+			opacity: 0.45;
+			cursor: default;
+		}
+		.quiz-btn--know:not(:disabled) {
+			color: var(--green);
+			border-color: rgba(63, 185, 80, 0.4);
+		}
+		.quiz-btn--dont:not(:disabled) {
+			color: var(--red);
+			border-color: rgba(248, 81, 73, 0.35);
+		}
+		.quiz-btn--next {
+			color: var(--accent);
+			background: var(--accent-soft);
+			border-color: var(--accent-border);
+		}
+
+		.quiz-answer {
+			margin-top: var(--space-6);
+			padding-top: var(--space-5);
+			border-top: 1px solid var(--border);
+		}
+		.quiz-answer-label {
+			margin-bottom: var(--space-3);
+			font-size: 0.75em;
+			letter-spacing: 0.14em;
+			color: rgb(var(--gray));
+		}
+		/* 浮层里那一行：「答案」在左、「修改答案」在右（用户要的「在答案框**旁边**」）。
+		   卡片里不用这个修饰类——那边没有按钮要摆。 */
+		.quiz-answer-label--row {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: var(--space-3);
+		}
+
+		/* 「管理员还没有设置答案」。卡片里（#quiz-empty-note）和总览浮层里
+		   （#quiz-item-empty）共用这一条。
+		   ⚠️ 位置是**框外**——它在 .quiz-answer 的闭合之后，是 .quiz-card 的直接子节点。
+		   塞进框里等于没做到用户要的「答案显示框为空，并在框外提示」。 */
+		.quiz-empty-note {
+			margin: var(--space-4) 0 0;
+			font-size: 0.86em;
+			color: rgb(var(--gray));
+		}
+
+		/* 浮层的「看」那一态。display:flex 会被全局那条 [hidden] 兜底压住，
+		   所以它照样能整块收起（见文件末尾的 is:global 块）。 */
+		.quiz-item-view {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-2);
+		}
+
+		.quiz-source {
+			margin: var(--space-4) 0 0;
+			font-size: 0.86em;
+			color: rgb(var(--gray));
+		}
+
+		.quiz-note {
+			margin: var(--space-4) 0 0;
+			font-size: 0.88em;
+			color: rgb(var(--gray));
+		}
+		.quiz-note--warn {
+			color: var(--red);
+		}
+
+		/* ===== 管理面板（右侧只有题目列表） =====
+		   ⚠️ 这里给了 display:flex。作者样式里的 display 会**盖过**浏览器内置的
+		   `[hidden] { display: none }`（内置规则优先级最低），所以下面每一处
+		   display 都可能让 hidden 属性失效。兜底规则写在文件末尾的 is:global 块里：
+		   `.quiz-page [hidden] { display: none !important }`。
+		   加新的 display 之前先确认那条兜底还在。 */
+		.quiz-admin-panel {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-4);
+		}
+		.quiz-admin-head {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: var(--space-3);
+			flex-wrap: wrap;
+		}
+		.quiz-admin-head h2 {
+			margin: 0;
+			font-size: 1em;
+			color: rgb(var(--black));
+		}
+		.quiz-admin-q {
+			margin: 0 0 var(--space-3);
+			padding: var(--space-3);
+			font-size: 0.95em;
+			line-height: 1.6;
+			color: rgb(var(--black));
+			background: var(--bg);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-sm);
+		}
+
+		/* ===== 悬浮层（导入 / 改答案） =====
+		   两个表单都不常驻页面：点按钮才浮到屏幕中央。列表因此始终是管理页的主体。 */
+		.quiz-overlay {
+			position: fixed;
+			inset: 0;
+			z-index: 60;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			padding: var(--space-4);
+			background: rgba(0, 0, 0, 0.55);
+		}
+		.quiz-modal {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-2);
+			width: 100%;
+			max-width: 42rem;
+			max-height: 88vh;
+			overflow-y: auto;
+			padding: var(--space-6);
+			background: var(--bg-panel);
+			border: 1px solid var(--border);
+			border-radius: 20px;
+			box-shadow: var(--shadow-lg);
+		}
+		.quiz-modal-head {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: var(--space-3);
+			margin-bottom: var(--space-3);
+		}
+		.quiz-modal-head h2 {
+			margin: 0;
+			font-size: 1.05em;
+			color: rgb(var(--black));
+		}
+		.quiz-modal-close {
+			flex: 0 0 auto;
+			width: 1.9em;
+			height: 1.9em;
+			font: inherit;
+			font-size: 1.15em;
+			line-height: 1;
+			color: rgb(var(--gray));
+			background: none;
+			border: 1px solid var(--border);
+			border-radius: var(--radius-sm);
+			cursor: pointer;
+		}
+		.quiz-modal-close:hover {
+			color: rgb(var(--gray-dark));
+			border-color: var(--accent-border);
+		}
+		.quiz-modal-close:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 2px;
+		}
+		.quiz-radios {
+			display: flex;
+			flex-wrap: wrap;
+			gap: var(--space-4);
+			margin-bottom: var(--space-2);
+		}
+		.quiz-radios label {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			font-weight: 400;
+			font-size: 0.9em;
+		}
+
+		/* 列表本身（<ul>）在模板里，能吃 scoped 样式；
+		   里面的 <li> 是 createElement 建的，只能靠末尾那个 is:global 块 */
+		.quiz-admin-list {
+			list-style: none;
+			margin: 0;
+			padding: 0;
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-2);
+		}
+
+		@media (max-width: 720px) {
+			/* 窄屏：侧边栏整块落到卡片上方，几个筛选横过来排成一行——
+			   和改版前那一行筛选长得一样。 */
+			.quiz-layout {
+				grid-template-columns: 1fr;
+				gap: var(--space-5);
+			}
+			.quiz-filters {
+				flex-direction: row;
+				flex-wrap: wrap;
+				gap: var(--space-5);
+			}
+			.quiz-filters label {
+				flex-direction: row;
+				align-items: center;
+				gap: var(--space-2);
+			}
+			.quiz-filters select {
+				width: auto;
+			}
+			.quiz-card {
+				padding: var(--space-5) var(--space-4);
+			}
+			.quiz-modal {
+				padding: var(--space-4);
+				max-height: 92vh;
+			}
+		}
+
+		/* ======================================================================
+		   浅色 · 现代 · 动效（2026-09-25）
+
+		   上面那一大段是**结构**（谁是 flex、谁在谁下面、窄屏怎么折），
+		   这里只覆盖**皮和动效**。为什么要分两层而不是就地改：
+		   上面那些颜色几乎全是 token（`var(--bg-panel)` 之类），
+		   只要 BaseLayout 给 `<html>` 挂上 `theme-light`（见 global.css 末尾那块），
+		   它们自己就变成浅色了——真正需要重写的只有下面这些，
+		   塞在一处比埋在四百行里好找。
+
+		   ⚠️ 一条不能碰的：**别再改成网格把「会 / 不会」和标签并到一行**。
+		   用户要的是「题目那张卡片高一点、按钮落在右下角」，结构靠
+		   `.quiz-question` 的 min-height 撑着（2026-09-24 试过网格版，被退回来了）。
+		   这里只是把那个高度和字号调得更舒展一点，排布方式一点没动。
+
+		   动效的规矩：**只在「发生了什么」的地方给动效**
+		   （换了一道题、答案展开、浮层打开、模式切换），
+		   不做那种「每一块都淡入上浮」的入场连环动画——那是模板味最重的写法。
+		   全部动效都在文件末尾的 prefers-reduced-motion 里关得掉。
+		   ====================================================================== */
+
+		/* —— 页头：标题在左、待补充计数在右 —— */
+		.quiz-head {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: var(--space-3);
+			margin-bottom: var(--space-6);
+		}
+		.quiz-head h1 {
+			margin: 0;
+			font-size: 1.85em;
+			font-weight: 700;
+			letter-spacing: -0.022em;
+			color: rgb(var(--black));
+		}
+		/* 「待补充 N 题」做成一颗暖色的小胶囊：它是**待办**，不是统计。
+		   全站只有这一处还留着深色主题那支黄（--accent 换成靛蓝了），
+		   用的是同一个色相的浅色版，语义上也就和别处区分开了。 */
+		.quiz-overview {
+			margin: 0;
+			padding: 3px 11px;
+			font-size: 0.82em;
+			color: #92600a;
+			background: rgba(227, 179, 65, 0.16);
+			border: 1px solid rgba(227, 179, 65, 0.34);
+			border-radius: 999px;
+			/* 数字会变（待补充 34 题 → 33 题），等宽字形免得整行抖 */
+			font-variant-numeric: tabular-nums;
+		}
+
+		/* —— 侧边栏：一整个白色面板 ——
+		   里面装两组东西：上面的筛选、下面用一条细线隔开的「刷题 / 总览」开关。
+		   宽度那条（15rem）在**上面**的 .quiz-layout 里，不在这里：
+		   它和窄屏那条媒体查询优先级相同，写在这儿会盖掉手机的折行规则。 */
+		.quiz-side {
+			padding: var(--space-4);
+			background: var(--bg-panel);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-lg);
+			box-shadow: var(--shadow-sm);
+		}
+		.quiz-admin {
+			gap: var(--space-2);
+			padding-top: var(--space-4);
+		}
+		.quiz-filters label {
+			font-size: 0.8em;
+			font-weight: 600;
+			letter-spacing: 0.01em;
+		}
+		/* 下拉：自己画箭头（appearance:none 之后系统那个会跟着消失）。
+		   ⚠️ 箭头那个 data-URI 里的颜色是硬编码的，浅色主题下由
+		   global.css 里 `html.theme-light .edit-form select` 那条同款规则管——
+		   但那一条只挂在 .edit-form 上，**侧边栏这三个下拉是本页自己的样式**，
+		   颜色就写在这里，改的话两处一起改。 */
+		.quiz-filters select {
+			appearance: none;
+			cursor: pointer;
+			padding: 0.42em 2.1em 0.42em 0.7em;
+			border-radius: 10px;
+			background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+			background-repeat: no-repeat;
+			background-position: right 0.7em center;
+			background-size: 11px 7px;
+			transition:
+				border-color var(--duration-fast) var(--ease-out),
+				box-shadow var(--duration-fast) var(--ease-out);
+		}
+		.quiz-filters select:hover {
+			border-color: var(--accent-border);
+		}
+		.quiz-filters select:focus-visible {
+			outline: none;
+			border-color: var(--accent);
+			box-shadow: 0 0 0 3px var(--accent-soft);
+		}
+
+		/* —— 「刷题 / 总览 / 导入题目」：一条分段控件 ——
+		   轨道是浅灰底、内嵌一颗实心的选中块（选中态的颜色在 global.css 的
+		   `html.theme-light .chip.active` 里，那边是 chip 这个共享组件的浅色版）。 */
+		.quiz-modes {
+			gap: 4px;
+			padding: 4px;
+			background: var(--bg-elevated);
+			border: 1px solid var(--border);
+			border-radius: 12px;
+		}
+		.quiz-modes .chip {
+			flex: 1 1 auto;
+			/* 登录后这一行是**三颗**（刷题 / 总览 / 导入题目），侧栏只有 15rem。
+			   字号和内边距按「三颗正好一行」订：0.82em + .55em 两侧，
+			   三颗的 min-content 加起来约 156px，内宽约 182px，留得住余量。
+			   配 white-space:nowrap 才有意义——CJK 断行点是**每个字之间**，
+			   不加这句窄了会挤成一列竖排的字，而不是整体换行。 */
+			padding: 0.45em 0.55em;
+			border-color: transparent;
+			border-radius: 9px;
+			text-align: center;
+			white-space: nowrap;
+			/* chip 那个共享类用的是等宽字（深色主题里的标签一律等宽）。
+			   这里是**控件**不是数据标签，换回正文字体，圆角分段控件配等宽有点怪。 */
+			font-family: var(--sans);
+			font-size: 0.82em;
+		}
+		.quiz-modes .chip.active {
+			box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);
+			animation: quiz-chip-pop 200ms var(--ease-out-expo);
+		}
+
+		/* —— 题目卡片 ——
+		   卡片本身的圆角/阴影写在上面那条基础规则里（那儿才是它该在的地方，
+		   窄屏那条 @media 要能继续覆盖它的 padding）。这里只管动效。 */
+		/* 换题时的入场。**只挂在 .is-swap 上**，由脚本按需加/摘
+		   （`replayCard()`）：类名从无到有才会播，摘掉再加就重播一次。
+		   挂在 .quiz-card 上是不行的——那样只在首次显示时播一次，
+		   后面每换一道题都是干巴巴地换字。 */
+		.quiz-card.is-swap {
+			animation: quiz-card-in 340ms var(--ease-out-expo) both;
+		}
+		.quiz-meta {
+			gap: 6px;
+			margin-bottom: var(--space-5);
+		}
+		.quiz-badge {
+			padding: 3px 10px;
+			font-size: 0.74em;
+			font-weight: 500;
+			color: rgb(var(--gray-dark));
+			background: var(--bg-elevated);
+			border: 1px solid var(--border);
+			border-radius: 999px;
+		}
+		/* 学科是这一页的主语，给它主色的浅底 */
+		#quiz-subject-badge {
+			color: var(--accent);
+			background: var(--accent-soft);
+			border-color: var(--accent-border);
+		}
+		/* 章节用**虚线**框——和列表里那个 `.quiz-admin-ch` 是同一套语言：
+		   虚线 = 人工分的章节（和「有没有答案」无关），实线 = 答案状态。 */
+		#quiz-chapter-badge {
+			border-style: dashed;
+			color: rgb(var(--gray));
+		}
+		/* 题干不用在这儿再写一遍：字号 / min-height / 行高都归 `.quiz-question`
+		   的基础规则（文件前半段），那里是唯一的一份。 */
+
+		/* —— 会 / 不会 / 下一题 —— */
+		.quiz-btn {
+			padding: 0.62em 1.5em;
+			font-size: 0.98em;
+			font-weight: 600;
+			border-radius: 12px;
+			transition:
+				color var(--duration-fast) var(--ease-out),
+				background var(--duration-fast) var(--ease-out),
+				border-color var(--duration-fast) var(--ease-out),
+				box-shadow var(--duration-fast) var(--ease-out),
+				transform 140ms var(--ease-out);
+		}
+		.quiz-btn:hover:not(:disabled) {
+			transform: translateY(-1.5px);
+		}
+		.quiz-btn:active:not(:disabled) {
+			transform: translateY(0) scale(0.965);
+			transition-duration: 90ms;
+		}
+		.quiz-btn:disabled {
+			opacity: 0.6;
+			transform: none;
+		}
+		/* 「会 / 不会」按钮上**不印** 1 / 2 那两个键帽（2026-09-25 用户要求去掉）。
+		   键位还在（下面那段键盘处理），只是不再画在按钮上——
+		   `.quiz-btn--know / --dont` 这两个类名只剩配色用，别再用 ::after 加内容：
+		   回归网里按钮的文法是抓手（`textContent` 会被断言），伪元素不进 textContent，
+		   当年加键帽就是为了绕开这一点，如今摘掉也只是删样式。 */
+		/* 「会」：淡绿底 → 悬停整块填绿。填色那一刻是整个判断动作的反馈，
+		   比只换边框颜色明确得多。 */
+		.quiz-btn--know:not(:disabled) {
+			color: var(--green);
+			background: rgba(4, 120, 87, 0.07);
+			border-color: rgba(4, 120, 87, 0.26);
+		}
+		.quiz-btn--know:hover:not(:disabled) {
+			color: #fff;
+			background: var(--green);
+			border-color: var(--green);
+			box-shadow: 0 8px 18px -8px rgba(4, 120, 87, 0.6);
+		}
+		/* 「不会」：同构，红色 */
+		.quiz-btn--dont:not(:disabled) {
+			color: var(--red);
+			background: rgba(220, 38, 38, 0.06);
+			border-color: rgba(220, 38, 38, 0.24);
+		}
+		.quiz-btn--dont:hover:not(:disabled) {
+			color: #fff;
+			background: var(--red);
+			border-color: var(--red);
+			box-shadow: 0 8px 18px -8px rgba(220, 38, 38, 0.6);
+		}
+		/* 「下一题」是答完之后唯一的主操作，实心 */
+		.quiz-btn--next {
+			color: #fff;
+			background: var(--accent);
+			border-color: transparent;
+			box-shadow: 0 2px 6px rgba(91, 75, 245, 0.28);
+		}
+		.quiz-btn--next:hover {
+			background: var(--accent-hover);
+			border-color: transparent;
+			box-shadow: 0 10px 22px -8px rgba(91, 75, 245, 0.6);
+		}
+		/* 它是「会 / 不会」隐下去之后才登场的，所以给它一个入场 */
+		.quiz-btn--next:not([hidden]) {
+			animation: quiz-pop-in 240ms var(--ease-out-expo);
+		}
+
+		/* —— 答案区 —— */
+		.quiz-answer:not([hidden]) {
+			animation: quiz-reveal 420ms var(--ease-out-expo);
+		}
+		.quiz-answer-label {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			margin-bottom: var(--space-4);
+			font-size: 0.78em;
+			font-weight: 700;
+			letter-spacing: 0.02em;
+			color: rgb(var(--gray-dark));
+		}
+		/* 「答案」左边那截短杠：说明「从这里开始是答案」。
+		   用的是正文里 h2 那条金色竖杠的同一套语言（现在是靛蓝）。 */
+		.quiz-answer-label::before {
+			content: "";
+			width: 14px;
+			height: 3px;
+			border-radius: 3px;
+			background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+		}
+		/* ⚠️ 浮层里那一行是「答案」在左、「修改答案」在右，用户要求的就是这个
+		   「按钮在答案框**旁边**」。这条 display:flex + space-between 是回归网的抓手
+		   （test-quiz-page.mjs §12c 在断言它），别为了排版顺手改掉。 */
+		.quiz-answer-label--row {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: var(--space-3);
+			margin-bottom: var(--space-4);
+		}
+		/* ⚠️ 答案正文的字号/行高**不能写在这里**：`.prose` 是服务端渲染回来、
+		   innerHTML 塞进去的节点，带不上 Astro 的 cid，scoped 规则一条都匹配不到它。
+		   那两行在文件末尾的 is:global 块里（和它的 max-width 那几条挨着）。 */
+		.quiz-source {
+			color: rgb(var(--gray));
+		}
+		/* 「管理员还没有设置答案」：做成一个**空槽**的样子（虚线框 + 浅底），
+		   而不是一行灰字。空状态是一个信息，值得占一块地方。
+		   ⚠️ 它在 .quiz-answer **外面**，用户明确要求过「答案框为空，并在框外提示」。 */
+		.quiz-empty-note {
+			display: inline-block;
+			margin: var(--space-4) 0 0;
+			padding: 7px 12px;
+			font-size: 0.84em;
+			color: rgb(var(--gray));
+			background: var(--bg-elevated);
+			border: 1px dashed var(--border);
+			border-radius: 10px;
+		}
+
+		/* —— 总览面板 —— */
+		.quiz-admin-panel:not([hidden]) {
+			animation: quiz-panel-in 320ms var(--ease-out-expo);
+		}
+		.quiz-admin-head h2 {
+			font-size: 1.05em;
+			font-weight: 700;
+			letter-spacing: -0.01em;
+		}
+		.quiz-admin-q {
+			padding: var(--space-4);
+			border-radius: 12px;
+		}
+
+		/* —— 浮层 —— */
+		/* 遮罩带一点背景模糊：底下那层「还在，但已经不管你了」比纯黑半透更清楚 */
+		.quiz-overlay {
+			background: rgba(15, 23, 42, 0.34);
+			backdrop-filter: blur(3px);
+			-webkit-backdrop-filter: blur(3px);
+		}
+		.quiz-overlay:not([hidden]) {
+			animation: quiz-fade-in 180ms ease-out;
+		}
+		.quiz-modal {
+			animation: quiz-modal-in 260ms var(--ease-out-expo);
+		}
+		.quiz-modal-close {
+			width: 2.1em;
+			height: 2.1em;
+			border-radius: 999px;
+			transition:
+				color var(--duration-fast) var(--ease-out),
+				background var(--duration-fast) var(--ease-out),
+				border-color var(--duration-fast) var(--ease-out),
+				transform 140ms var(--ease-out);
+		}
+		.quiz-modal-close:hover {
+			background: var(--bg-elevated);
+			border-color: var(--accent-border);
+			transform: rotate(90deg);
+		}
+		.quiz-radios label {
+			cursor: pointer;
+		}
+
+		/* —— 动效定义 —— */
+		@keyframes quiz-card-in {
+			from {
+				opacity: 0;
+				transform: translateY(10px) scale(0.994);
+			}
+			to {
+				opacity: 1;
+				transform: none;
+			}
+		}
+		@keyframes quiz-reveal {
+			from {
+				opacity: 0;
+				transform: translateY(10px);
+			}
+			to {
+				opacity: 1;
+				transform: none;
+			}
+		}
+		@keyframes quiz-panel-in {
+			from {
+				opacity: 0;
+				transform: translateY(8px);
+			}
+			to {
+				opacity: 1;
+				transform: none;
+			}
+		}
+		@keyframes quiz-fade-in {
+			from {
+				opacity: 0;
+			}
+			to {
+				opacity: 1;
+			}
+		}
+		@keyframes quiz-modal-in {
+			from {
+				opacity: 0;
+				transform: translateY(16px) scale(0.985);
+			}
+			to {
+				opacity: 1;
+				transform: none;
+			}
+		}
+		@keyframes quiz-pop-in {
+			from {
+				opacity: 0;
+				transform: scale(0.94);
+			}
+			to {
+				opacity: 1;
+				transform: none;
+			}
+		}
+		@keyframes quiz-chip-pop {
+			from {
+				transform: scale(0.9);
+			}
+			to {
+				transform: none;
+			}
+		}
+
+		/* 系统里开了「减少动态效果」就全关掉。
+		   注意这里关的是 animation/transition 本身，不是某个具体的动效——
+		   漏一条就会在开了这个开关的机器上继续晃。 */
+		@media (prefers-reduced-motion: reduce) {
+			.quiz-card.is-swap,
+			.quiz-answer:not([hidden]),
+			.quiz-admin-panel:not([hidden]),
+			.quiz-btn--next:not([hidden]),
+			.quiz-overlay:not([hidden]),
+			.quiz-modal,
+			.quiz-modes .chip.active {
+				animation: none !important;
+			}
+			.quiz-btn,
+			.quiz-modal-close,
+			.quiz-filters select {
+				transition: none !important;
+			}
+			.quiz-btn:hover:not(:disabled),
+			.quiz-modal-close:hover {
+				transform: none;
+			}
+		}
+	</style>
+
+	<style is:global>
+		/* ★ 别删这条，它是整页所有 hidden 开关的地基。
+		   浏览器内置的 `[hidden] { display: none }` 优先级是**最低**的，
+		   作者样式里任何一句 display（.quiz-admin / .quiz-admin-panel / .quiz-overlay /
+		   .quiz-modal 全是 flex）都能把它盖掉——
+		   结果是 hidden 属性设上了、元素照样显示，而且 jsdom 不看样式，测试还全绿。
+		   （2026-09-24 真实踩过：未登录访客在刷题页看见了导入表单和答案编辑器。） */
+		.quiz-page [hidden] {
+			display: none !important;
+		}
+
+		/* 这一块是给**脚本建出来 / 服务端渲染回来**的节点用的。
+		   那些节点带不上 Astro 的 data-astro-cid-*，scoped 规则一条都匹配不到，
+		   所以只能写成全局 + .quiz-page 前缀，把范围收回本页。
+
+		   两类节点：innerHTML 塞进来的 markdown 后代（题干和答案），
+		   以及管理列表里 createElement 建的 <li> 及其子孙。 */
+		.quiz-page .quiz-question p {
+			margin: 0;
+		}
+		/* 卡片里不需要详情页那套「收窄 + 居中」，宽度交给卡片自己管。
+		   字号和行高也在这里调：`.prose` 是 innerHTML 塞进来的，scoped 样式够不着
+		   （浅色主题那版把 15.5px/1.75 放宽到 16px/1.82，中文长段落更好读）。 */
+		.quiz-page .quiz-answer .prose {
+			max-width: none;
+			margin: 0;
+			font-size: 16px;
+			line-height: 1.82;
+		}
+		/* 首尾段的外边距去掉，否则答案和「答案」标签、出处之间会多出一大截 */
+		.quiz-page .quiz-answer .prose > :first-child {
+			margin-top: 0;
+		}
+		.quiz-page .quiz-answer .prose > :last-child {
+			margin-bottom: 0;
+		}
+
+		/* ===== 管理列表的条目（createElement 建的） ===== */
+		.quiz-page .quiz-admin-pick {
+			display: flex;
+			align-items: flex-start;
+			justify-content: space-between;
+			gap: var(--space-3);
+			width: 100%;
+			padding: var(--space-3) var(--space-4);
+			font: inherit;
+			font-size: 0.94em;
+			text-align: left;
+			color: rgb(var(--gray-dark));
+			background: var(--bg-panel);
+			border: 1px solid var(--border);
+			border-radius: 12px;
+			cursor: pointer;
+			/* 悬停时整条往右挪一丝、底色泛主色——列表很长时，
+			   光换边框颜色在白色底上根本看不出鼠标在哪一行。 */
+			transition:
+				border-color var(--duration-fast) var(--ease-out),
+				background var(--duration-fast) var(--ease-out),
+				box-shadow var(--duration-fast) var(--ease-out),
+				transform 140ms var(--ease-out);
+		}
+		.quiz-page .quiz-admin-pick:hover {
+			border-color: var(--accent-border);
+			background: var(--accent-soft);
+			box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.18);
+			transform: translateX(2px);
+		}
+		.quiz-page .quiz-admin-pick:active {
+			transform: translateX(2px) scale(0.995);
+			transition-duration: 90ms;
+		}
+		.quiz-page .quiz-admin-pick:focus-visible {
+			outline: 2px solid var(--accent);
+			outline-offset: 2px;
+		}
+		/* 没答案的整条颜色压暗，扫一眼就知道还剩哪些要补 */
+		.quiz-page .quiz-admin-qt {
+			flex: 1 1 auto;
+			white-space: pre-wrap;
+			word-break: break-word;
+			line-height: 1.55;
+		}
+		/* 章节：列表里**必须看得见**——筛选就是按它来的，分错了一眼能认出来。
+		   和右边那个状态标签刻意做出区分：状态是实线圆角框（还带红/灰的语义色），
+		   这个是虚线框、恒定浅灰，不跟着 ready 变色（章节和「有没有答案」无关）。 */
+		.quiz-page .quiz-admin-ch {
+			flex: 0 0 auto;
+			padding: 1px 8px;
+			font-size: 0.72em;
+			color: rgb(var(--gray));
+			border: 1px dashed var(--border);
+			border-radius: 999px;
+			white-space: nowrap;
+		}
+		.quiz-page .quiz-admin-tag {
+			flex: 0 0 auto;
+			padding: 1px 8px;
+			font-size: 0.72em;
+			color: rgb(var(--gray));
+			border: 1px solid var(--border);
+			border-radius: 999px;
+		}
+		.quiz-page .quiz-admin-item--todo .quiz-admin-qt {
+			color: rgb(var(--gray));
+		}
+		.quiz-page .quiz-admin-item--todo .quiz-admin-tag {
+			color: var(--red);
+			/* 浅色主题那一版的红（global.css 里 --red: #dc2626）。
+			   不能再用深色主题那个 rgba(248,81,73,…)：白底上它是一片发光的粉。 */
+			border-color: rgba(220, 38, 38, 0.3);
+			background: rgba(220, 38, 38, 0.06);
+		}
+		.quiz-page .quiz-admin-ch,
+		.quiz-page .quiz-admin-tag {
+			padding: 2px 9px;
+			border-radius: 999px;
+		}
+
+		/* 列表条目的动效也得在这里关：那几条规则是 is:global 的，
+		   scoped 里那条 prefers-reduced-motion 够不着（选择器带不上 cid）。 */
+		@media (prefers-reduced-motion: reduce) {
+			.quiz-page .quiz-admin-pick {
+				transition: none !important;
+			}
+			.quiz-page .quiz-admin-pick:hover,
+			.quiz-page .quiz-admin-pick:active {
+				transform: none;
+			}
+		}
+	</style>
+</BaseLayout>

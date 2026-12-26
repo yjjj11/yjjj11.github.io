@@ -16,6 +16,18 @@ pnpm-debug.log*
 # environment variables
 .env
 .env.production
+# 机密。刻意不叫 .env.local 之类——Vite 会读所有 .env* 文件并在构建时
+# 把内容写进 dist/server，放那儿等于把密钥打进产物。详见 scripts/start.mjs。
+secrets.env
+
+# 运行时可写数据：题库的 data/quiz.db + 管理员账号的 data/site.db。
+# 不能放 node_modules/（npm ci 会删掉重建）也不能放 dist/（每次构建都被覆盖），
+# 所以放仓库根下的 data/——它是唯一一个能活过 `git pull && npm ci && npm run build`
+# 的位置。代价是它不在 git 里，要备份只能单独备（见 DEPLOY.md）。
+#
+# site.db 不在 git 里的一个具体后果：**服务器换成新的 = 管理员账号没了**，
+# 要重新跑一次 `node scripts/admin.mjs set <账号> <密码>`。DEPLOY.md 里写着。
+data/
 
 # macOS-specific files
 .DS_Store

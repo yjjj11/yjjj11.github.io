@@ -8,9 +8,13 @@ import { renderMarkdownBody } from './markdown';
 /**
  * 从磁盘现读一篇内容的正文，并渲染成 HTML。
  *
- * 只在编辑构建（CONTENT_EDIT=1）里被各详情页**动态 import**——
- * 动态 import 是刻意的：静态构建的产物里不会出现 Shiki 和这条代码路径。
- * 所以调用方必须写成 `await import('../../server/live-body')`，别改成顶层 import。
+ * 四个详情页（blog / notes / solutions / projects）**每个请求**都会调它。
+ * 这正是「改完刷新即见」的实现方式：页面不再来自构建期快照，而是当场读盘。
+ *
+ * 关于调用方用 `await import('../../server/live-body')` 而不是顶层 import：
+ * 那是「两套构建」时代留下的痕迹——当时要靠动态 import 把 Shiki 和这条代码路径
+ * 挡在静态产物之外。现在没有静态产物了，两种写法都对，动态 import 只是**多余的**，
+ * 不是必需的。想简化可以改成静态 import，但没必要专门为它跑一趟改动。
  */
 export async function loadLiveBody(filePath: string): Promise<{ body: string; html: string }> {
 	const abs = path.resolve(fileURLToPath(root), filePath);

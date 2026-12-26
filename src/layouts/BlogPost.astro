@@ -13,10 +13,9 @@ const { title, description, pubDate, updatedDate, heroImage } = Astro.props;
 const category = Astro.props.category;
 const tags = Astro.props.tags ?? [];
 
-// 和 BaseLayout 保持一致。这是**构建期常量**（见 astro.config.mjs 的 vite.define），
-// 不能写 process.env：它不会被打包器内联，而本机带编辑开关跑服务时环境里未必有这些变量，
-// 按请求渲染的页面会一律判成 false。
-const showNewContent = __CONTENT_EDIT__;
+// 和 BaseLayout 保持一致：登录了才给「+ 新建」。判据是运行时写进 locals 的登录态，
+// 理由见 BaseLayout 里那段注释。
+const showNewContent = !!Astro.locals.admin;
 ---
 
 <html lang="zh-CN">
@@ -56,7 +55,7 @@ const showNewContent = __CONTENT_EDIT__;
 						}
 						<span class="views">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
-							<span id="busuanzi_page_pv">0</span> 阅读
+							<span id="page-views">—</span> 阅读
 						</span>
 					</div>
 				</div>

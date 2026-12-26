@@ -6,12 +6,13 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "astro dev",
+    "dev": "node scripts/start.mjs dev",
     "build": "astro build",
-    "build:edit": "CONTENT_EDIT=1 astro build",
-    "start": "node ./dist/server/entry.mjs",
+    "start": "node scripts/start.mjs serve",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "admin": "node scripts/admin.mjs",
+    "test": "node scripts/test-auth.mjs && node scripts/test-quiz-page.mjs"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.4",
@@ -27,5 +28,8 @@
   },
   "allowScripts": {
     "esbuild": true
+  },
+  "devDependencies": {
+    "jsdom": "^29.1.1"
   }
 }

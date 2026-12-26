@@ -1,7 +1,11 @@
 ---
 // 新建内容面板：悬浮按钮 + 展开的表单。
-// 只在 CONTENT_EDIT=1 的构建里会被渲染（见 layouts/BaseLayout.astro），
-// 静态构建和公网服务器构建都不会出现。
+// **只有登录后才会被渲染**——layouts/BaseLayout.astro 里按 Astro.locals.admin
+// 决定挂不挂它。未登录的访客拿到的 HTML 里没有这段标记，不是靠 CSS 藏起来。
+//
+// 注意它挂不上所有页面：/about/、/quiz/ 这类**预渲染**页在构建时就渲染完了，
+// 运行时中间件不参与，locals.admin 恒为 undefined，所以那几页没有「＋」。
+// 能编辑的页面（首页 / 列表页 / 详情页）才挂着它。
 //
 // 刻意不写 <style> 块：组件里的样式会被打进全站 CSS chunk，即使组件根本不渲染
 // （早先那个悬浮聊天窗就是这么漏的）。这里复用 global.css 里的 .edit-form / .form-msg / .btn 皮肤。

@@ -1,0 +1,317 @@
+---
+import { SITE_DESCRIPTION, SITE_TITLE } from '../consts';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { loadContentIndex, type Collection } from '../server/content-index';
+
+// 这个页面**每个请求都不该是同一个样子**（登录前一张表单、登录后一张控制台），
+// 所以必须自己声明不预渲染。别的页面靠 astro.config.mjs 的 adminIntegration 里的
+// 规则改，这里不用——`export const prerender` 在页面文件里是静态可读的。
+export const prerender = false;
+
+const admin = Astro.locals.admin;
+
+// 分区的展示顺序和名字。「管理」是给自己用的，所以四个集合一个不落
+// （包括不能新建的项目——它的正文照样能改）。
+const SECTIONS: { key: Collection; label: string }[] = [
+	{ key: 'blog', label: '文章' },
+	{ key: 'projects', label: '项目' },
+	{ key: 'solutions', label: '问题解决' },
+	{ key: 'notes', label: '笔记' },
+];
+
+// **未登录时一条内容都不扫**。不是省那 9ms，是「有哪些文章、标题都叫什么」
+// 这件事本身就不该给一个没登录的人看——何况这个页面公网可达。
+const groups = admin
+	? await Promise.all(
+			SECTIONS.map(async (s) => ({
+				...s,
+				items: (await loadContentIndex(s.key)).map((i) => ({
+					id: i.id,
+					title: i.data.title,
+					category: i.data.category,
+					url: `/${s.key}/${i.id}/`,
+				})),
+			})),
+		)
+	: [];
+
+const total = groups.reduce((n, g) => n + g.items.length, 0);
+---
+
+<BaseLayout title={`管理 · ${SITE_TITLE}`} description={SITE_DESCRIPTION}>
+	<div class="admin-page">
+		<header class="admin-head">
+			<h1>管理</h1>
+			<p class="admin-sub">
+				{admin ? `已登录：${admin.name}` : '登录后可以改正文、发新内容，聊天也不再限次。'}
+			</p>
+		</header>
+
+		{
+			!admin && (
+				<>
+					<form class="edit-form admin-login" id="admin-login">
+						<label for="admin-name">账号</label>
+						<input
+							type="text"
+							id="admin-name"
+							name="name"
+							autocomplete="username"
+							autocapitalize="off"
+							autocorrect="off"
+							spellcheck="false"
+							required
+						/>
+
+						<label for="admin-pass">密码</label>
+						<input
+							type="password"
+							id="admin-pass"
+							name="password"
+							autocomplete="current-password"
+							required
+						/>
+
+						<div class="form-actions">
+							<button type="submit" class="btn" id="admin-submit">
+								登录
+							</button>
+						</div>
+						<p class="form-msg" id="admin-msg" role="status" aria-live="polite"></p>
+					</form>
+
+					<p class="admin-note">
+						这个站点跑在明文 HTTP 上（没有域名、没有 HTTPS），密码和登录凭据
+						<b>在网络上不加密</b>。别在公共 Wi-Fi 上登录。
+					</p>
+				</>
+			)
+		}
+
+		{
+			admin && (
+				<>
+					<div class="admin-bar">
+						<span class="form-msg" id="admin-msg" role="status" aria-live="polite">
+							共 {total} 篇内容，点标题直接去改。
+						</span>
+						<button type="button" class="btn btn-ghost" id="admin-logout">
+							退出登录
+						</button>
+					</div>
+
+					{groups.map((g) => (
+						<section class="admin-group">
+							<h2>
+								{g.label}
+								<span class="admin-count">{g.items.length}</span>
+							</h2>
+							{g.items.length === 0 ? (
+								<p class="admin-empty">这个分区还没有内容。</p>
+							) : (
+								<ul class="admin-list">
+									{g.items.map((it) => (
+										<li>
+											<a href={it.url}>{it.title}</a>
+											{it.category && <span class="admin-cat">{it.category}</span>}
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
+					))}
+				</>
+			)
+		}
+	</div>
+
+	<script is:inline>
+		(function () {
+			// 和 BodyEditor / NewContent / Header 一致：用 is:inline。
+			// 代价是不经打包器，所以这里必须写浏览器能直接吃的 JS。
+			var msg = document.getElementById('admin-msg');
+
+			function setMsg(text, isError) {
+				if (!msg) return;
+				msg.textContent = text || '';
+				msg.className = 'form-msg' + (isError ? ' error' : '');
+			}
+
+			var form = document.getElementById('admin-login');
+			if (form) {
+				var submit = document.getElementById('admin-submit');
+				form.addEventListener('submit', function (e) {
+					e.preventDefault();
+					var name = document.getElementById('admin-name').value.trim();
+					var password = document.getElementById('admin-pass').value;
+					if (!name || !password) return;
+
+					setMsg('登录中…', false);
+					submit.disabled = true;
+
+					fetch('/api/auth/login', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ name: name, password: password }),
+					})
+						.then(function (r) {
+							return r.json().then(function (j) {
+								return { ok: r.ok, status: r.status, data: j };
+							});
+						})
+						.then(function (res) {
+							if (!res.ok) {
+								submit.disabled = false;
+								// 失败时把密码清掉、焦点放回去：这一页会留在屏幕上，
+								// 不清的话密码就一直明晃晃地待在那儿
+								document.getElementById('admin-pass').value = '';
+								setMsg(res.data.error || '登录失败（' + res.status + '）', true);
+								return;
+							}
+							// 整页重载而不是就地切换界面：登录后这一页的**服务端**输出
+							// 就变了（内容清单、退出按钮），另外 BaseLayout 里的
+							// 新建按钮/编辑器也是服务端按 locals.admin 渲染的。
+							// 客户端拼一份假的只会和服务端那份逐渐漂移。
+							location.reload();
+						})
+						.catch(function () {
+							submit.disabled = false;
+							setMsg('网络异常，请重试', true);
+						});
+				});
+			}
+
+			var logout = document.getElementById('admin-logout');
+			if (logout) {
+				logout.addEventListener('click', function () {
+					logout.disabled = true;
+					setMsg('退出中…', false);
+					fetch('/api/auth/logout', { method: 'POST' })
+						.then(function () {
+							location.reload();
+						})
+						.catch(function () {
+							logout.disabled = false;
+							setMsg('网络异常，请重试', true);
+						});
+				});
+			}
+		})();
+	</script>
+
+	<style>
+		.admin-page {
+			max-width: 46rem;
+			margin: 0 auto;
+		}
+		.admin-head {
+			margin-bottom: var(--space-5);
+		}
+		.admin-head h1 {
+			margin: 0 0 var(--space-2);
+			font-size: 1.6em;
+			color: rgb(var(--black));
+		}
+		.admin-sub {
+			margin: 0;
+			font-size: 0.88em;
+			color: rgb(var(--gray));
+		}
+		.admin-note {
+			margin-top: var(--space-6);
+			padding-top: var(--space-4);
+			border-top: 1px solid var(--border);
+			font-size: 0.82em;
+			line-height: 1.7;
+			color: rgb(var(--gray));
+		}
+		/* 登录表单在一张卡片里，和刷题页的卡片同一套观感 */
+		.admin-login {
+			padding: var(--space-6);
+			background: var(--bg-panel);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-lg);
+			box-shadow: var(--shadow-sm);
+		}
+		/* .edit-form 给第一个 label 带了 margin-top:16px，卡片里第一行会多出一截 */
+		.admin-login label:first-of-type {
+			margin-top: 0;
+		}
+
+		.admin-bar {
+			display: flex;
+			flex-wrap: wrap;
+			gap: var(--space-3);
+			align-items: center;
+			justify-content: space-between;
+			margin-bottom: var(--space-5);
+		}
+		/* .form-msg 自带 margin-top:12px，在 flex 行里会把两边对齐顶歪 */
+		.admin-bar .form-msg {
+			margin-top: 0;
+		}
+
+		.admin-group {
+			margin-bottom: var(--space-6);
+		}
+		.admin-group h2 {
+			display: flex;
+			align-items: center;
+			gap: var(--space-2);
+			margin: 0 0 var(--space-3);
+			font-size: 1em;
+			color: rgb(var(--black));
+		}
+		.admin-count {
+			padding: 1px 8px;
+			font-size: 0.72em;
+			color: var(--accent);
+			background: var(--accent-soft);
+			border: 1px solid var(--accent-border);
+			border-radius: 999px;
+		}
+		.admin-list {
+			margin: 0;
+			padding: 0;
+			list-style: none;
+			border: 1px solid var(--border);
+			border-radius: var(--radius);
+			overflow: hidden;
+		}
+		.admin-list li {
+			display: flex;
+			flex-wrap: wrap;
+			gap: var(--space-2);
+			align-items: baseline;
+			justify-content: space-between;
+			padding: 0.6em 0.9em;
+			border-bottom: 1px solid var(--border);
+		}
+		.admin-list li:last-child {
+			border-bottom: none;
+		}
+		.admin-list a {
+			color: rgb(var(--gray-dark));
+			text-decoration: none;
+		}
+		.admin-list a:hover {
+			color: var(--accent);
+			text-decoration: underline;
+		}
+		.admin-cat {
+			font-size: 0.75em;
+			color: rgb(var(--gray));
+		}
+		.admin-empty {
+			margin: 0;
+			font-size: 0.86em;
+			color: rgb(var(--gray));
+		}
+
+		@media (max-width: 720px) {
+			.admin-login {
+				padding: var(--space-5) var(--space-4);
+			}
+		}
+	</style>
+</BaseLayout>

@@ -32,8 +32,43 @@ const { title, description, image = FallbackImage } = Astro.props;
 />
 <meta name="generator" content={Astro.generator} />
 
-<!-- 不蒜子访问统计 -->
-<script is:inline src="//cdn.busuanzi.cc/busuanzi/3.6.9/busuanzi.min.js" defer></script>
+<!--
+	浏览量统计。自建的，不蒜子已经摘掉——那个第三方后端稳定 524，而且页面上
+	原来的元素 id 少了 `value_` 中缀，两头都不通。原因详见 src/server/views-db.ts。
+
+	一次页面加载只发**一次** POST：Sidebar 的「总浏览」和文章页的「N 阅读」经常
+	同页共存，各自发一次会把同一次浏览记两遍。响应里两个数字都带，谁在页面上就填谁。
+
+	这段放在 <head>，执行时 body 还没解析出来，所以查元素之前要等一个 readyState——
+	不然 getElementById 全是 null，数字永远填不上去。
+-->
+<script is:inline>
+	(() => {
+		const paint = () => {
+			fetch('/api/views', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ path: location.pathname }),
+			})
+				.then((r) => (r.ok ? r.json() : null))
+				.then((d) => {
+					if (!d) return;
+					const page = document.getElementById('page-views');
+					const site = document.getElementById('site-views');
+					if (page) page.textContent = d.page;
+					if (site) site.textContent = d.site;
+				})
+				// 统计挂了不该在控制台吵，也不该影响页面——占位符会保持原样（一个破折号），
+				// 那是「不知道」，比写死一个 0 诚实。
+				.catch(() => {});
+		};
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', paint, { once: true });
+		} else {
+			paint();
+		}
+	})();
+</script>
 
 <Font cssVariable="--font-atkinson" preload />
 

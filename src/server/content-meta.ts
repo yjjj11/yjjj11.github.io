@@ -1,8 +1,10 @@
 import type { APIRoute } from 'astro';
 import { CREATABLE, loadContentIndex, type CreatableCollection } from './content-index';
+import { requireAdmin } from './auth';
 
-// 只在 CONTENT_EDIT=1 的构建里被注入（见 astro.config.mjs）。
-// 只读接口，没有副作用，但同样不该出现在公网产物里。
+// 常驻路由（见 astro.config.mjs）。它只读、不改任何东西，但**一样要鉴权**：
+// 它返回的是「我站上有哪些分类、哪些标签」，那是给新建表单做建议用的内部数据，
+// 对访客没用处。中间件拦了一道，这里再拦一道。
 export const prerender = false;
 
 const json = (data: unknown, status = 200) =>
@@ -20,7 +22,10 @@ const json = (data: unknown, status = 200) =>
  *
  * 数据从磁盘索引来而不是内容层快照，所以刚新建的分类刷新一下就能出现在建议里。
  */
-export const GET: APIRoute = async ({ url }) => {
+export const GET: APIRoute = async ({ url, locals }) => {
+	const denied = requireAdmin(locals);
+	if (denied) return denied;
+
 	const collection = (url.searchParams.get('collection') || '').trim();
 	if (!CREATABLE.includes(collection as CreatableCollection)) {
 		return json({ error: '未知的集合' }, 400);

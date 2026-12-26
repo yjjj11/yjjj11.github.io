@@ -7,24 +7,48 @@ import NewContent from '../components/NewContent.astro';
 interface Props {
 	title: string;
 	description: string;
+	/**
+	 * 是否渲染页脚，默认渲染。
+	 *
+	 * 刷题页关掉它：那一页的使用方式是「一屏一道题、连着刷几十道」，
+	 * 页脚（技术标签 + 版权行 + 它上面那条横线）既不参与阅读，还压在手边碍事。
+	 * 用开关而不是给那一页写 `footer { display:none }`——页脚是 BaseLayout 渲染的，
+	 * 是 .quiz-page 的**兄弟**节点，带不上刷题页的 cid；要藏只能上 is:global 选择器，
+	 * 而那种写法在别处漏过一次样式（见 ChatWidget 的先例），不如直接不渲染。
+	 */
+	footer?: boolean;
+	/**
+	 * 挂在 `<html>` 上的额外类名（留空 = 全站默认的深色终端主题）。
+	 *
+	 * 现在只有一个取值：`'theme-light'`，刷题页在用（2026-09-25 用户要求那一页换成
+	 * 浅色现代风，且明确说了「可以和整站风格完全不同」）。
+	 *
+	 * **为什么挂在 `<html>` 而不是 body**：主题靠重定义那套 CSS 变量落地
+	 * （global.css 末尾的 `html.theme-light` 块），而 `:root` 就是 `<html>`——
+	 * 变量得在**同一个元素**上被覆盖，`html` 级的规则（比如 scrollbar-color）才跟着变；
+	 * 挂 body 的话 `<html>` 上那几条会留在深色。
+	 *
+	 * 别的页面不传，等于一个字都没变。
+	 */
+	theme?: string;
 }
 
-const { title, description } = Astro.props;
+const { title, description, footer = true, theme = '' } = Astro.props;
 
-// 这个开关用的是 astro.config.mjs 里定义的**构建期常量**，不是 process.env。
+// 右下的「+ 新建」只给登录的人看。
 //
-// 原因：编辑构建里详情页和列表页都是按请求渲染的，frontmatter 每个请求跑一遍，
-// 而跑服务的命令（`node ./dist/server/entry.mjs`）并不带 CONTENT_EDIT。
-// 实测 frontmatter 里写的 process.env.X 会被原样保留进 dist/server 的产物、留到运行时求值，
-// 所以按 env 判断的话，那些 SSR 页面上的新建按钮会**凭空消失**——
-// 而这恰恰是最需要它的页面。常量在构建时就被替换成字面量，不依赖运行环境。
+// 判据是 **Astro.locals.admin**（src/middleware.ts 每个请求写进去的），
+// 不是任何构建期常量：以前这里读的是 `__CONTENT_EDIT__`，那在「两套构建」的时代
+// 才说得通。合并之后没有第二种构建了，而登录是**运行时**才知道的事——
+// 同一次构建的产物，未登录访客和登录后的你看到的必须是两个样子。
 //
-// 新建内容只在编辑构建里出现（CONTENT_EDIT=1），公网服务器那份构建里是 false。
-const showNewContent = __CONTENT_EDIT__;
+// 预渲染的页面（/about/、/quiz/ 等）拿不到 locals（产物是静态文件，中间件不参与），
+// 所以那些页面上这个按钮不出现。这是已知取舍，写在 astro.config.mjs 的注释里。
+const showNewContent = !!Astro.locals.admin;
 ---
 
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class={theme}>
 	<head>
 		<BaseHead title={title} description={description} />
 	</head>
@@ -36,7 +60,7 @@ const showNewContent = __CONTENT_EDIT__;
 		<main id="main">
 			<slot />
 		</main>
-		<Footer />
+		{footer && <Footer />}
 		{showNewContent && <NewContent />}
 	</body>
 </html>

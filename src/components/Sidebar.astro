@@ -46,8 +46,10 @@ const sortedArchives = [...archives.entries()].sort((a, b) =>
 			<li><span>分类</span><strong>{categories.size}</strong></li>
 			<li><span>标签</span><strong>{tagSet.size}</strong></li>
 			<li>
+				<!-- 初值是「—」不是 0：0 是个具体的断言（真的没人看过），而这里其实
+				     只是「还没问到」。脚本回来才填真数字（见 BaseHead.astro）。 -->
 				<span>总浏览</span
-				><span class="views" id="busuanzi_site_pv">0</span>
+				><span class="views" id="site-views">—</span>
 			</li>
 		</ul>
 	</div>

@@ -12,12 +12,22 @@ interface Props {
 const { variant = 'full' } = Astro.props;
 
 // 抽屉里的栏目。首页刻意不在里面——顶栏的「资源」就是回它的入口。
+//
+// 「管理」对所有人可见，不是漏了权限判断：
+//   · 藏链接买不到任何安全。/admin/ 这个路径本来就会被扫描器枚举，
+//     真正的门是登录（未登录时那个页面只有一张登录表单）。
+//   · 手机上「打开站点 → ☰ → 管理 → 登录」是真实的使用路径，
+//     藏起来只会让你自己在手机上找不到入口。
+// 想更保守的话，把它包进 `{Astro.locals.admin && …}` 就行——但要知道那样只是
+// 少一个链接，不是多一层防护。
 const DRAWER = [
 	{ href: '/blog/', label: '文章' },
 	{ href: '/projects/', label: '项目' },
 	{ href: '/solutions/', label: '问题解决' },
 	{ href: '/notes/', label: '笔记' },
+	{ href: '/quiz/', label: '刷题' },
 	{ href: '/about/', label: '关于' },
+	{ href: '/admin/', label: '管理' },
 ];
 ---
 

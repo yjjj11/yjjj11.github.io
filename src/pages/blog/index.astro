@@ -5,8 +5,7 @@ import { SITE_DESCRIPTION, SITE_TITLE } from '../../consts';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { loadItems } from '../../server/load-items';
 
-// 编辑构建里这个页面是按请求渲染的，loadItems 会改读磁盘索引——
-// 内容层是构建期快照，看不到刚新建的文件。
+// 这一页永远按请求渲染，loadItems 走磁盘索引——内容层是构建期快照，看不到刚新建的文件。
 const posts = (await loadItems('blog')).sort(
 	(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
 );

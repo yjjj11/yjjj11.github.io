@@ -6,9 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseFrontmatter } from '@astrojs/markdown-remark';
 import { renderMarkdownBody } from './markdown';
 import { COLLECTIONS, CONTENT_DIR, findInIndex, type Collection } from './content-index';
+import { requireAdmin } from './auth';
 
-// 这个路由只在 CONTENT_EDIT=1 的构建里被注入（见 astro.config.mjs）。
-// 公网部署绝不会带上它——否则任何人都能改写你磁盘上的正文。
+// 这个路由**常驻**（见 astro.config.mjs），所以鉴权是它的一部分，不是可选项。
+// 中间件已经拦了一道，下面再拦一道——理由写在 auth.ts 的 requireAdmin 上。
 export const prerender = false;
 
 const MAX_BODY = 512 * 1024;
@@ -23,7 +24,10 @@ const json = (data: unknown, status = 200) =>
 		headers: { 'Content-Type': 'application/json; charset=utf-8' },
 	});
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, locals }) => {
+	const denied = requireAdmin(locals);
+	if (denied) return denied;
+
 	let payload: { collection?: unknown; id?: unknown; body?: unknown };
 	try {
 		payload = (await request.json()) as typeof payload;
