@@ -164,8 +164,9 @@ ufw allow 3000/tcp        # 或者 firewall-cmd --add-port=3000/tcp --permanent
 | 聊天报 502 | 服务器连不上 `api.deepseek.com`，检查出网/防火墙 |
 | 改 `.env` 不生效 | 重启服务：`systemctl restart blog` |
 | 想换模型 | `.env` 里改 `DEEPSEEK_MODEL=deepseek-v4-pro`（更强、更贵） |
-| 聊天记录 | 存在访客浏览器 localStorage（key `zyjs-chat-history`），服务端不保存任何对话；换到整页聊天页后仍然沿用同一个 key，旧记录会接上 |
-| 聊天答到一半自己停了，显示"已停止生成" | 上面那条 `CHAT_UPSTREAM_IDLE_MS`（默认 45s）到了：模型吐了一半就不动了。已收到的部分会留在对话里，也进了上下文，可以让它"继续" |
+| 聊天记录 | 界面历史仍在访客浏览器 localStorage（`zyjs-chat-history`）；服务端记忆按 `threadId` 存在 `data/agent.db`，RAG 向量在 `data/rag.db`。换服务器后界面历史还在，服务端记忆丢失 |
+| 聊天报「模型服务出错」且日志里有 `fetch failed` | 首次启动要下载嵌入模型（默认 `Xenova/bge-small-zh-v1.5`）到 `data/models/`。服务器不能直连 huggingface.co 时，手动把模型文件放进 `data/models/Xenova/bge-small-zh-v1.5/`（文件清单见 `AGENTS.md` 聊天 / Agent 一节） |
+| 聊天答到一半自己停了，显示"已停止生成" | 上面那条 `CHAT_UPSTREAM_IDLE_MS`（默认 45s）到了：模型吐了一半就不动了。已收到的部分会留在对话里，也进了服务端记忆，可以让它"继续" |
 | 点了停止，额度还是扣了 | 是故意的。服务端是在**调用上游之前**计数的，上游那时已经开始计费。只有"根本没连上上游"那一条路径会退回额度 |
 | 重新生成比别的操作贵 | 同理，会再扣一次当日额度。按钮上写了这句提示，别当成 bug |
 | 登录成功但一刷新又变回未登录 | cookie 被浏览器丢了。九成是因为它带了 `Secure` 而站点是明文 http——检查 `COOKIE_SECURE` 是不是被设成了 `1` |
@@ -299,6 +300,9 @@ git add src/content/ && git commit -m "更新内容"
 | `data/quiz.db` | 刷题题库 + **刷题次数 / 正确次数** + **网页上手工导入的题** + **章节分类** | 题目能从笔记重建，但**次数、手工导入的题、章节分类都找不回来**（章节可以按下面那条脚本恢复） |
 | `data/site.db` | **管理员账号**（scrypt 哈希）+ 会话 | **登录不进去了**，得重跑 `admin.mjs set` |
 | `data/views.db` | **浏览量**（自建，按页面路径计数） | 三个库里**最不要紧的一个**——浏览数从 0 重新开始，别的什么都不影响 |
+| `data/agent.db` | Agent 对话记忆（按 threadId 存最近对话） | 旧对话上下文丢失，可以接受；新对话不受影响 |
+| `data/rag.db` | RAG 向量索引（从 `src/content` 派生） | 会自动重建（首次检索重新嵌入，约数秒） |
+| `data/models/` | 本地嵌入模型缓存（默认 BGE-small-zh-v1.5） | 会自动重新下载（需能访问 huggingface.co） |
 
 三个库都用 Node 内置的 `node:sqlite`，没有额外依赖；三者之间**没有一次 JOIN**，
 所以分开存没有代价，也省得「改一个功能要动另一个功能的库」。

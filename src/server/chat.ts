@@ -1,7 +1,17 @@
 import type { APIRoute } from 'astro';
+import { randomUUID } from 'node:crypto';
+import { runAgent, startWarmup, type AgentEvent } from './agent';
+import { isValidThreadId, isValidVisitorId } from './agent-memory';
 
-// 这个文件被注入为 /api/chat 路由，两种构建都有（见 astro.config.mjs 的 chatApiIntegration）。
+// 这个文件被注入为 /api/chat 路由（见 astro.config.mjs 的 chatApiIntegration）。
 // 密钥从服务端环境变量读取，永远不会出现在前端代码里。
+//
+// 2026-12 重构：原来是「拿到 messages 原样转发给 DeepSeek」，现在改成
+// LangGraph ReAct Agent（src/server/agent.ts）：
+//   · 记忆：data/agent.db 按 threadId 存对话历史（agent-memory.ts）
+//   · RAG：data/rag.db 向量库（SQLite + 本地 BGE 嵌入模型），由 search_knowledge 工具检索
+//   · 工具调用：search_knowledge / read_article / list_articles
+// 本文件仍然只负责鉴权、限流、SSE 协议转换和超时看门狗，保持原来的接口形状不变。
 
 export const prerender = false;
 
@@ -10,8 +20,7 @@ export const prerender = false;
 //
 // ⚠️ 那个回退**不安全，别往里放机密**：import.meta.env 在构建时就被 Vite 序列化
 // 成了 dist/server 里的一段对象字面量，而它喂的就是 .env 的内容。所以 .env 里的
-// 任何东西都等于写死在产物里（实测：dist/server/chunks/chat_*.mjs 里出现过一行
-// 明文的 DEEPSEEK_API_KEY）。密钥因此放在 secrets.env —— 文件名不匹配 .env*，
+// 任何东西都等于写死在产物里。密钥因此放在 secrets.env —— 文件名不匹配 .env*，
 // Vite 不读它，也就进不了 dist。详见 scripts/start.mjs 顶上的说明。
 //
 // 回退本身留着是有用的（非机密的 URL / 模型名从 .env 进来很顺手），
@@ -23,24 +32,16 @@ const MODEL = env('DEEPSEEK_MODEL') || 'deepseek-flash';
 const FREE_LIMIT = Number(env('CHAT_FREE_LIMIT') || 20);
 // 这个数**不是**「回答长度上限」，是「推理 + 回答」的总预算——deepseek-flash 是
 // 推理模型，正文之前先吐几千字 reasoning_content，那些也走 max_tokens。
-// 实测同一个问题（SPSC 伪共享，要求三行 + 一个 C++ 例子）：
-//   1024 → 推理 3796 字、正文 0 字、finish_reason=length
-//   4096 → 推理 15054 字、正文 0 字、finish_reason=length
-//   8192 → 推理 19033 字、正文 843 字、finish_reason=stop
-// 也就是说 1024 那种量级下**永远拿不到正文**，前端只会显示「没有收到回复」。
-// 8192 仍然可能被推理吃光（模型花多少推理是不确定的），所以前端也做了兜底：
-// 见 chat.astro 里 rsn 那一段。
+// 另外 Agent 在一次回答里可能多次调用模型（思考→工具→再思考），每次调用各有一份预算。
 const MAX_TOKENS = Number(env('CHAT_MAX_TOKENS') || 8192);
-// 上游超时。两个分开设是有意的，分界线是**响应头**：
-//   · CONNECT_MS 管「响应头到达之前」——连不上、上游收下请求不吭声。超了直接报错，
-//     这时前端一个字都还没开始画。它**不是**「第一个字节」的时限，那是 IDLE_MS 的活。
-//   · IDLE_MS 管「响应头之后每两个 chunk 之间的间隔」——吐了一半卡住。这时前端
-//     已经有内容了，得用一条 SSE 数据帧收尾（见 stream 里的 bump，每个 chunk 都重新计时）。
+// 上游超时。CONNECT_MS 管「发出请求后多久还没出第一个事件」，IDLE_MS 管
+// 「流中途停多久算卡死」。Agent 模式下工具调用（尤其是首次构建 RAG 索引/加载
+// 嵌入模型）可能有一段安静期，所以每收到一个事件（包括 tool_start / reasoning 帧）
+// 都会重新计时，并切到 IDLE_MS。
 const CONNECT_MS = Number(env('CHAT_UPSTREAM_CONNECT_MS') || 15000);
 const IDLE_MS = Number(env('CHAT_UPSTREAM_IDLE_MS') || 45000);
 
 // 内存限流：IP → { 日期, 已用次数 }。进程重启即清零，个人站够用。
-// 如果以后要多实例部署，把这里换成 Redis 计数即可。
 const usage = new Map<string, { day: string; count: number }>();
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -51,17 +52,60 @@ const json = (data: unknown, status = 200) =>
 		headers: { 'Content-Type': 'application/json; charset=utf-8' },
 	});
 
+function friendlyError(err: unknown): string {
+	const e = err as { status?: number; response?: { status?: number }; message?: string };
+	const status = e?.status ?? e?.response?.status;
+	if (status === 401) return 'API Key 无效或已过期';
+	if (status === 402) return '模型服务余额不足';
+	if (status === 429) return '模型服务请求过于频繁，请稍后再试';
+	const msg = e?.message ? String(e.message) : '模型服务异常，请稍后再试';
+	return `模型服务出错：${msg.slice(0, 200)}`;
+}
+
 export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
-	let body: { messages?: unknown; userKey?: unknown };
+	let body: {
+		message?: unknown;
+		threadId?: unknown;
+		visitorId?: unknown;
+		userKey?: unknown;
+		regenerate?: unknown;
+		messages?: unknown;
+	};
 	try {
 		body = (await request.json()) as typeof body;
 	} catch {
 		return json({ error: '请求格式错误' }, 400);
 	}
 
-	const raw = Array.isArray(body?.messages) ? body.messages : [];
-	if (!raw.length) return json({ error: '消息不能为空' }, 400);
-	if (raw.length > 50) return json({ error: '对话过长，请清空后重试' }, 400);
+	const regenerate = body?.regenerate === true;
+	let message = typeof body?.message === 'string' ? body.message.trim() : '';
+
+	// 兼容旧版前端：以前发的是完整 messages 数组。取最后一条用户消息，threadId 由前端补。
+	if (!message && !regenerate && Array.isArray(body?.messages)) {
+		const raw = body.messages;
+		if (raw.length > 50) return json({ error: '对话过长，请清空后重试' }, 400);
+		for (let i = raw.length - 1; i >= 0; i--) {
+			const m = raw[i] as { role?: unknown; content?: unknown } | null;
+			if (m && m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+				message = m.content.trim();
+				break;
+			}
+		}
+	}
+
+	if (!message && !regenerate) return json({ error: '消息不能为空' }, 400);
+	if (message.length > 8000) message = message.slice(0, 8000);
+
+	// 会话标识（前端 localStorage 里生成并持久化）。没有/不合法就生成一个，
+	// 通过响应头 X-Chat-Thread 返回；新前端会自己带。
+	let threadId = typeof body?.threadId === 'string' ? body.threadId.trim() : '';
+	if (!threadId || !isValidThreadId(threadId)) {
+		threadId = `t-${randomUUID()}`;
+	}
+	const visitorId =
+		typeof body?.visitorId === 'string' && isValidVisitorId(body.visitorId.trim())
+			? body.visitorId.trim()
+			: '';
 
 	// 访客自带的 key 优先；没带就用服务端额度并限流
 	const userKey = typeof body?.userKey === 'string' ? body.userKey.trim() : '';
@@ -77,19 +121,12 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 	let remaining: number | null = null;
 
 	// 额度怎么退：
-	//   · 正常结束、用户中途点停止、模型超时 —— 全都不退。上游那边已经开始计费了，
-	//     按「有没有吐出字」来退会把额度算成可以白刷的东西。
+	//   · 正常结束、用户中途点停止、模型超时 —— 全都不退。上游那边已经开始计费了。
 	//   · 只有「根本没连上上游」退一次，否则一次网络抖动就白扣一次。
 	let refund: (() => void) | null = null;
 
 	// 登录的人**不占**每 IP 的每日额度。
-	//
-	// 注意这里不限的只是「次数」，用的**还是服务端那个 key**（你自己的 DEEPSEEK_API_KEY）——
-	// 没有新增任何存 key 的地方，前端也不会因为登录而拿到什么凭据。
-	// 换句话说：登录放宽的是「你自己用」，不是「把服务端额度送给别人」。
-	//
-	// 判据是 locals.admin（中间件解析的会话），**不是**任何前端传来的东西——
-	// 客户端说自己是谁一概不算数。
+	// 判据是 locals.admin（中间件解析的会话），**不是**任何前端传来的东西。
 	const unlimited = !!locals.admin && !usingOwnKey;
 
 	if (!usingOwnKey && !unlimited) {
@@ -116,123 +153,117 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 		};
 	}
 
-	// 只透传白名单字段，防止客户端塞入任意参数
-	const messages = raw
-		.filter(
-			(m): m is { role: string; content: string } =>
-				!!m &&
-				typeof m === 'object' &&
-				((m as { role?: unknown }).role === 'user' ||
-					(m as { role?: unknown }).role === 'assistant') &&
-				typeof (m as { content?: unknown }).content === 'string',
-		)
-		.map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
+	const encoder = new TextEncoder();
+	const requestSignal = request.signal;
+	const idleCtl = new AbortController();
+	const combined = AbortSignal.any([requestSignal, idleCtl.signal]);
 
-	if (!messages.length) return json({ error: '消息内容不合法' }, 400);
-
-	// 连接超时必须是**手工的** AbortController，拿到响应头就解除。
-	//
-	// 这里原先是 AbortSignal.timeout(CONNECT_MS)，而那个东西不是「连接超时」，
-	// 是**总时长**上限：它从创建那一刻起计时，15 秒后无条件触发，跟流还在不在动
-	// 毫无关系。而这个 signal 一直绑在 fetch 上，连响应头都收到了也照样管着
-	// response.body 的读取——于是它实际是一把把流砍在 15 秒的断头台。
-	//
-	// 为什么以前没暴露：MAX_TOKENS 是 1024，正文永远生不出来，整个请求 5 秒就完了，
-	// 15 秒那把刀根本落不下来。把预算改对以后，一个正常回答要吐 24 秒
-	// （实测：8192 → 推理 19033 字 + 正文 843 字），于是每一条回复都在第 15 秒
-	// 被拦腰截断，一个字都到不了前端。
-	//
-	// 连上之后的停滞不该由它管——那是下面 IDLE_MS 看门狗的活，而那个看门狗
-	// 每个 chunk 都会重新计时（见 stream 里的 bump），这才是「空闲」该有的语义。
-	const connectCtl = new AbortController();
-	const connectTimer = setTimeout(() => connectCtl.abort(), CONNECT_MS);
-
-	let upstream: Response;
-	try {
-		upstream = await fetch(`${API_BASE}/chat/completions`, {
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${key}`,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ model: MODEL, stream: true, max_tokens: MAX_TOKENS, messages }),
-			// 两个信号都要绑（AbortSignal.any 需要 Node 22+，engines 已经要求 >=22.12）：
-			//   · request.signal —— 用户点了停止 / 关了页面，node adapter 会 abort 它。
-			//     这个**必须全程绑着**，拿到响应头也不能解，否则流式响应过半时
-			//     点停止就没有任何作用了。
-			//   · connectCtl     —— 只管响应头到达之前那一段（连不上、上游不吭声）。
-			signal: AbortSignal.any([request.signal, connectCtl.signal]),
-		});
-	} catch {
-		// 一个 token 都没花，额度退回去（见上面 refund 的注释）
-		if (refund) refund();
-		return json({ error: '无法连接模型服务，请稍后再试' }, 502);
-	} finally {
-		// 头已经到了，连接阶段结束：撤掉这把刀，别让它跟到 body 上去。
-		clearTimeout(connectTimer);
-	}
-
-	if (!upstream.ok || !upstream.body) {
-		const detail = await upstream.text().catch(() => '');
-		const msg =
-			upstream.status === 401
-				? 'API Key 无效或已过期'
-				: `模型服务返回错误（${upstream.status}）`;
-		return json({ error: msg, detail: detail.slice(0, 300) }, upstream.status === 401 ? 401 : 502);
-	}
-
-	// 流式透传：SSE 帧**一个字节都不改**，只是包一层。
-	// 包的这三个理由缺一不可：
-	//   1) 上游吐到一半卡住时能主动收尾，而不是让浏览器一直转圈
-	//   2) 浏览器断开/点停止时把 cancel 传下去，别让上游继续烧 token
-	//   3) 出错时发一条 error 数据帧再正常 close —— 直接 controller.error()
-	//      的话，前端分不清是「模型挂了」还是「自己网络断了」，会误报成网络异常
-	const upstreamReader = upstream.body.getReader();
+	let closed = false;
+	let timedOut = false;
 	let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
-			const enc = new TextEncoder();
-			const bump = () => {
-				clearTimeout(idleTimer);
-				idleTimer = setTimeout(() => {
-					try {
-						controller.enqueue(
-							enc.encode(`data: ${JSON.stringify({ error: '模型响应超时，已中断' })}\n\n`),
-						);
-						controller.close();
-					} catch {
-						/* 已经关掉了 */
-					}
-					upstreamReader.cancel().catch(() => {});
-				}, IDLE_MS);
-			};
-
-			bump();
-			try {
-				for (;;) {
-					const { done, value } = await upstreamReader.read();
-					if (done) break;
-					bump();
-					controller.enqueue(value);
+			const write = (text: string) => {
+				if (closed) return;
+				try {
+					controller.enqueue(encoder.encode(text));
+				} catch {
+					closed = true;
 				}
-				controller.close();
-			} catch {
-				// 上游报错，或者上面两个信号之一把它 abort 了。
-				// 静默收尾：前端「已停止」那条分支会处理，不需要再报错。
+			};
+			const send = (obj: unknown) => write(`data: ${JSON.stringify(obj)}\n\n`);
+			const sendDelta = (field: 'content' | 'reasoning_content', delta: string) =>
+				send({ choices: [{ delta: { [field]: delta } }] });
+			const close = () => {
+				if (closed) return;
+				closed = true;
 				try {
 					controller.close();
 				} catch {
 					/* 已经关掉了 */
 				}
+			};
+
+			let gotFirstEvent = false;
+			const bump = () => {
+				clearTimeout(idleTimer);
+				idleTimer = setTimeout(
+					() => {
+						timedOut = true;
+						send({ error: '模型响应超时，已中断' });
+						close();
+						idleCtl.abort();
+					},
+					gotFirstEvent ? IDLE_MS : CONNECT_MS,
+				);
+			};
+
+			const onUserAbort = () => {
+				idleCtl.abort();
+				close();
+			};
+			if (requestSignal.aborted) onUserAbort();
+			else requestSignal.addEventListener('abort', onUserAbort, { once: true });
+
+			let emitted = false;
+			bump();
+			try {
+				await runAgent({
+					message,
+					threadId,
+					visitorId,
+					apiKey: key,
+					model: MODEL,
+					baseURL: API_BASE,
+					maxTokens: MAX_TOKENS,
+					regenerate,
+					signal: combined,
+					userSignal: requestSignal,
+					onEvent: (ev: AgentEvent) => {
+						if (closed) return;
+						gotFirstEvent = true;
+						bump();
+						if (ev.type === 'content') {
+							if (!ev.delta) return;
+							emitted = true;
+							sendDelta('content', ev.delta);
+						} else if (ev.type === 'reasoning') {
+							if (!ev.delta) return;
+							emitted = true;
+							sendDelta('reasoning_content', ev.delta);
+						} else if (ev.type === 'tool_start') {
+							emitted = true;
+							send({ type: 'tool_start', name: ev.name });
+						} else if (ev.type === 'tool_end') {
+							emitted = true;
+							send({ type: 'tool_end', name: ev.name });
+						}
+					},
+				});
+				if (!closed && !timedOut) {
+					send({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+					write('data: [DONE]\n\n');
+					close();
+				}
+			} catch (err) {
+				if (timedOut || requestSignal.aborted) {
+					// 超时帧已经发过；用户点停止则静默收尾，和服务端记忆里保留半截内容一致
+					close();
+				} else {
+					if (!emitted && refund) refund();
+					send({ error: friendlyError(err) });
+					close();
+				}
 			} finally {
 				clearTimeout(idleTimer);
+				requestSignal.removeEventListener('abort', onUserAbort);
 			}
 		},
 		cancel() {
-			// 浏览器那边点了停止 / 关了页面
+			closed = true;
 			clearTimeout(idleTimer);
-			upstreamReader.cancel().catch(() => {});
+			idleCtl.abort();
 		},
 	});
 
@@ -240,6 +271,7 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 		'Content-Type': 'text/event-stream; charset=utf-8',
 		'Cache-Control': 'no-cache, no-transform',
 		'X-Accel-Buffering': 'no',
+		'X-Chat-Thread': threadId,
 	};
 	if (remaining !== null) headers['X-Chat-Remaining'] = String(Math.max(remaining, 0));
 	// 单独一个头，而不是把 X-Chat-Remaining 塞成 "unlimited"：
@@ -249,3 +281,7 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 
 	return new Response(stream, { headers });
 };
+
+// 服务启动/首次加载路由时顺手把嵌入模型和索引预热起来。
+// DATA_DIR 被设成临时目录时（测试）跳过，避免每次测试都往临时目录下载模型。
+if (!process.env.DATA_DIR) startWarmup();

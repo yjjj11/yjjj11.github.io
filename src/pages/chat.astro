@@ -28,7 +28,43 @@ import { SITE_TITLE } from '../consts';
 		<!-- 聊天页只有一个导航项：点「资源」回首页，四个栏目分类都在那儿 -->
 		<Header variant="min" />
 
-		<main class="chat-main">
+		<div class="chat-body">
+			<aside class="chat-side" id="chat-side" aria-label="对话侧边栏">
+				<div class="side-brand">
+					<span class="side-brand-logo" aria-hidden="true">&gt;_</span>
+					<span class="side-brand-name">{SITE_TITLE}</span>
+					<span class="side-badge">AGENT</span>
+				</div>
+
+				<button type="button" id="chat-new" class="side-new" title="开始一段新对话">
+					<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+						<circle cx="12" cy="12" r="9"></circle>
+						<path d="M12 8v8M8 12h8"></path>
+					</svg>
+					<span>新对话</span>
+				</button>
+
+				<nav class="side-nav" aria-label="功能">
+					<button type="button" id="chat-plugins" class="side-item" title="插件（暂未开放）">
+						<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M9 3h6a1 1 0 0 1 1 1v2.2a2 2 0 1 0 0 3.6V12a1 1 0 0 1-1 1h-2.2a2 2 0 1 0-3.6 0H7a1 1 0 0 1-1-1v-2.2a2 2 0 1 0 0-3.6V4a1 1 0 0 1 1-1z"></path>
+							<path d="M16 16v5M13.5 18.5h5"></path>
+						</svg>
+						<span>插件</span>
+					</button>
+				</nav>
+
+				<div class="side-section">
+					<div class="side-section-head">
+						<span class="side-section-title">对话</span>
+						<span class="side-count" id="chat-conv-count"></span>
+					</div>
+					<ul class="chat-conv-list" id="chat-conv-list" aria-label="历史对话"></ul>
+					<p class="chat-conv-empty" id="chat-conv-empty">还没有对话</p>
+				</div>
+			</aside>
+
+			<main class="chat-main">
 			<!-- 顶栏只剩两个控件。原来那条终端标题栏（红黄绿圆点 + "ai-chat v6"）
 			     连着 .chat-shell 的卡片外框一起按「全幅」布局去掉了——留着的只有
 			     key / 清空 这两个必须有入口的按钮，靠右对齐、低对比度。 -->
@@ -163,6 +199,81 @@ import { SITE_TITLE } from '../consts';
 					// 沿用悬浮聊天窗时代的 key：用户之前的对话记录和自带的 API Key 都能接上
 					var HISTORY_KEY = 'zyjs-chat-history';
 					var USER_KEY = 'zyjs-chat-apikey';
+					// 服务端记忆的会话 id。同一段对话（直到点「清空」）共用一个 threadId，
+					// 服务端按它去 data/agent.db 里取最近几轮消息。只存在浏览器本地。
+					var THREAD_KEY = 'zyjs-chat-thread';
+					var threadId = '';
+
+					function newThreadId() {
+						try {
+							if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+								return 't-' + window.crypto.randomUUID();
+							}
+						} catch (e) {
+							/* 非安全上下文没有 randomUUID，走下面的兜底 */
+						}
+						return 't-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+					}
+
+					function loadThreadId() {
+						try {
+							var v = localStorage.getItem(THREAD_KEY);
+							if (v && /^[A-Za-z0-9_-]{8,100}$/.test(v)) return v;
+						} catch (e) {
+							/* 隐私模式下拿不到 localStorage，忽略 */
+						}
+						var id = newThreadId();
+						try {
+							localStorage.setItem(THREAD_KEY, id);
+						} catch (e) {
+							/* 忽略 */
+						}
+						return id;
+					}
+
+					function resetThreadId() {
+						threadId = newThreadId();
+						try {
+							localStorage.setItem(THREAD_KEY, threadId);
+						} catch (e) {
+							/* 忽略 */
+						}
+					}
+
+					threadId = loadThreadId();
+
+					// 侧边栏的对话框：匿名访客 id（浏览器本地生成，用来隔离各自的对话列表）
+					var VISITOR_KEY = 'zyjs-chat-visitor';
+					function newVisitorId() {
+						try {
+							if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+								return 'v-' + window.crypto.randomUUID();
+							}
+						} catch (e) {
+							/* 走兜底 */
+						}
+						return 'v-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+					}
+					function loadVisitorId() {
+						try {
+							var v = localStorage.getItem(VISITOR_KEY);
+							if (v && /^[A-Za-z0-9_-]{8,100}$/.test(v)) return v;
+						} catch (e) {
+							/* 忽略 */
+						}
+						var id = newVisitorId();
+						try {
+							localStorage.setItem(VISITOR_KEY, id);
+						} catch (e) {
+							/* 忽略 */
+						}
+						return id;
+					}
+					var visitorId = loadVisitorId();
+					var conversations = [];
+					var editingConvId = null;
+					var convLoadSeq = 0;
+
 					var MAX_TURNS = 40;
 
 					var history = [];
@@ -223,6 +334,384 @@ import { SITE_TITLE } from '../consts';
 							localStorage.setItem(HISTORY_KEY, JSON.stringify(windowed()));
 						} catch (e) {
 							/* 隐私模式下写入失败，忽略 */
+						}
+					}
+
+					/* ---------- 侧边栏：对话列表（服务端 conversations 表） ---------- */
+					var convList = document.getElementById('chat-conv-list');
+					var convEmpty = document.getElementById('chat-conv-empty');
+					var convCount = document.getElementById('chat-conv-count');
+
+					function formatRelativeTime(ms) {
+						if (!ms) return '';
+						var diff = Date.now() - ms;
+						if (diff < 0) diff = 0;
+						var min = Math.floor(diff / 60000);
+						if (min < 1) return '刚刚';
+						if (min < 60) return min + '分钟前';
+						var hr = Math.floor(min / 60);
+						if (hr < 24) return hr + '小时前';
+						var day = Math.floor(hr / 24);
+						if (day < 30) return day + '天前';
+						var d = new Date(ms);
+						return d.getMonth() + 1 + '月' + d.getDate() + '日';
+					}
+
+					function deriveTitleClient(text) {
+						var clean = String(text || '')
+							.replace(/\s+/g, ' ')
+							.trim();
+						if (!clean) return '新对话';
+						return clean.length > 24 ? clean.slice(0, 24) + '…' : clean;
+					}
+
+					function updateConvLocal(conv) {
+						if (!conv || !conv.id) return;
+						var idx = conversations.findIndex(function (c) {
+							return c.id === conv.id;
+						});
+						if (idx >= 0) conversations[idx] = Object.assign({}, conversations[idx], conv);
+						else conversations.unshift(conv);
+					}
+
+					async function apiGetConversations() {
+						var r = await fetch('/api/chat/conversations?visitor=' + encodeURIComponent(visitorId));
+						if (!r.ok) throw new Error('list failed');
+						var j = await r.json();
+						return j && Array.isArray(j.conversations) ? j.conversations : [];
+					}
+
+					async function createConversationApi(id) {
+						var r = await fetch('/api/chat/conversations', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ visitorId: visitorId, id: id }),
+						});
+						if (!r.ok) throw new Error('create failed');
+						var j = await r.json();
+						return j && j.conversation ? j.conversation : null;
+					}
+
+					async function saveRename(id, title) {
+						var conv = null;
+						for (var i = 0; i < conversations.length; i++) {
+							if (conversations[i].id === id) {
+								conv = conversations[i];
+								break;
+							}
+						}
+						var oldTitle = conv ? conv.title : '';
+						if (conv) {
+							conv.title = title;
+							conv.updatedAt = Date.now();
+						}
+						renderConversations();
+						try {
+							var r = await fetch('/api/chat/conversations', {
+								method: 'PATCH',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({ visitorId: visitorId, id: id, title: title }),
+							});
+							if (!r.ok) throw new Error('rename failed');
+							var j = await r.json();
+							if (j && j.conversation) {
+								updateConvLocal(j.conversation);
+								renderConversations();
+							}
+						} catch (e) {
+							if (conv) conv.title = oldTitle;
+							renderConversations();
+							setNote('重命名失败，请稍后再试', 'warn');
+						}
+					}
+
+					function renderConversations() {
+						if (!convList) return;
+						convList.textContent = '';
+						var list = conversations.slice().sort(function (a, b) {
+							return (b.updatedAt || 0) - (a.updatedAt || 0);
+						});
+						if (convEmpty) {
+							if (list.length) convEmpty.setAttribute('hidden', '');
+							else convEmpty.removeAttribute('hidden');
+						}
+						if (convCount) convCount.textContent = list.length ? String(list.length) : '';
+
+						list.forEach(function (c) {
+							var li = document.createElement('li');
+							li.className = 'chat-conv-item' + (c.id === threadId ? ' is-active' : '');
+							li.setAttribute('data-id', c.id);
+
+							if (editingConvId === c.id) {
+								li.classList.add('is-editing');
+								var inputEl = document.createElement('input');
+								inputEl.type = 'text';
+								inputEl.className = 'chat-conv-input';
+								inputEl.maxLength = 60;
+								inputEl.value = c.title || '新对话';
+								inputEl.setAttribute('aria-label', '对话标题');
+								var done = false;
+								var commit = function (save) {
+									if (done) return;
+									done = true;
+									var v = inputEl.value.replace(/\s+/g, ' ').trim();
+									editingConvId = null;
+									if (save && v && v !== c.title) saveRename(c.id, v);
+									else renderConversations();
+								};
+								inputEl.addEventListener('keydown', function (e) {
+									if (e.isComposing) return;
+									if (e.key === 'Enter') {
+										e.preventDefault();
+										commit(true);
+									} else if (e.key === 'Escape') {
+										e.preventDefault();
+										commit(false);
+									}
+								});
+								inputEl.addEventListener('blur', function () {
+									commit(true);
+								});
+								li.appendChild(inputEl);
+								convList.appendChild(li);
+								setTimeout(function () {
+									try {
+										inputEl.focus();
+										inputEl.select();
+									} catch (e) {
+										/* ignore */
+									}
+								}, 0);
+								return;
+							}
+
+							var openBtn = document.createElement('button');
+							openBtn.type = 'button';
+							openBtn.className = 'chat-conv-open';
+							openBtn.title = c.title || '新对话';
+							var titleSpan = document.createElement('span');
+							titleSpan.className = 'chat-conv-title';
+							titleSpan.textContent = c.title || '新对话';
+							var timeSpan = document.createElement('span');
+							timeSpan.className = 'chat-conv-time';
+							timeSpan.setAttribute('data-updated', String(c.updatedAt || 0));
+							timeSpan.textContent = formatRelativeTime(c.updatedAt);
+							openBtn.appendChild(titleSpan);
+							openBtn.appendChild(timeSpan);
+							openBtn.addEventListener('click', function () {
+								if (c.id !== threadId) switchConversation(c.id);
+							});
+							openBtn.addEventListener('dblclick', function (e) {
+								e.preventDefault();
+								startRename(c.id);
+							});
+
+							var renameBtn = document.createElement('button');
+							renameBtn.type = 'button';
+							renameBtn.className = 'chat-conv-rename';
+							renameBtn.title = '重命名对话';
+							renameBtn.setAttribute('aria-label', '重命名对话');
+							renameBtn.textContent = '✎';
+							renameBtn.addEventListener('click', function (e) {
+								e.stopPropagation();
+								startRename(c.id);
+							});
+
+							li.appendChild(openBtn);
+							li.appendChild(renameBtn);
+							convList.appendChild(li);
+						});
+					}
+
+					function startRename(id) {
+						editingConvId = id;
+						renderConversations();
+					}
+
+					function updateRelativeTimes() {
+						if (!convList) return;
+						var els = convList.querySelectorAll('.chat-conv-time');
+						for (var i = 0; i < els.length; i++) {
+							var ts = Number(els[i].getAttribute('data-updated') || 0);
+							if (ts) els[i].textContent = formatRelativeTime(ts);
+						}
+					}
+					setInterval(updateRelativeTimes, 60000);
+
+					async function refreshConversations() {
+						try {
+							var list = await apiGetConversations();
+							if (!Array.isArray(list)) return;
+							// 当前对话可能在 GET 与建会话之间还没对上，别把正在看的这一条弄丢
+							var current = null;
+							for (var i = 0; i < conversations.length; i++) {
+								if (conversations[i].id === threadId) {
+									current = conversations[i];
+									break;
+								}
+							}
+							if (current && !list.some(function (c) { return c.id === threadId; })) {
+								list.push(current);
+							}
+							conversations = list;
+							renderConversations();
+						} catch (e) {
+							/* 网络抖动：保留现有列表 */
+						}
+					}
+
+					function renderHistory(list) {
+						log.querySelectorAll('.chat-msg').forEach(function (n) {
+							n.remove();
+						});
+						history = [];
+						(list || []).forEach(function (m) {
+							if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string')
+								return;
+							history.push({ role: m.role, content: m.content });
+						});
+						history = windowed();
+						saveHistory();
+						if (history.length) {
+							empty.setAttribute('hidden', '');
+							history.forEach(function (m) {
+								addBubble(m.role, m.content);
+							});
+							updateActions();
+						} else {
+							empty.removeAttribute('hidden');
+						}
+						scrollDown();
+					}
+
+					async function loadConversationIntoUI(id, allowLocalFallback) {
+						var seq = ++convLoadSeq;
+						try {
+							var r = await fetch(
+								'/api/chat/history?id=' +
+									encodeURIComponent(id) +
+									'&visitor=' +
+									encodeURIComponent(visitorId),
+							);
+							if (!r.ok) throw new Error('history failed');
+							var j = await r.json();
+							if (seq !== convLoadSeq) return;
+							var messages = j && Array.isArray(j.messages) ? j.messages : [];
+							if (!messages.length && allowLocalFallback) loadHistory();
+							else renderHistory(messages);
+						} catch (e) {
+							if (seq !== convLoadSeq) return;
+							if (allowLocalFallback) loadHistory();
+							else setNote('加载历史对话失败，请稍后再试', 'warn');
+						}
+					}
+
+					async function switchConversation(id) {
+						if (sending) stop();
+						threadId = id;
+						editingConvId = null;
+						try {
+							localStorage.setItem(THREAD_KEY, id);
+						} catch (e) {
+							/* 忽略 */
+						}
+						renderConversations();
+						await loadConversationIntoUI(id, false);
+						setNote('');
+					}
+
+					async function newConversation() {
+						if (sending) stop();
+						var id = newThreadId();
+						var now = Date.now();
+						var conv = { id: id, title: '新对话', createdAt: now, updatedAt: now };
+						conversations = [conv].concat(
+							conversations.filter(function (c) {
+								return c.id !== id;
+							}),
+						);
+						editingConvId = null;
+						convLoadSeq++;
+						threadId = id;
+						try {
+							localStorage.setItem(THREAD_KEY, id);
+						} catch (e) {
+							/* 忽略 */
+						}
+						history = [];
+						saveHistory();
+						log.querySelectorAll('.chat-msg').forEach(function (n) {
+							n.remove();
+						});
+						empty.removeAttribute('hidden');
+						renderConversations();
+						setNote('');
+						input.focus();
+						try {
+							var created = await createConversationApi(id);
+							if (created) {
+								updateConvLocal(created);
+								renderConversations();
+							}
+						} catch (e) {
+							/* 发消息时服务端也会补建对话行 */
+						}
+					}
+
+					async function initConversations() {
+						var list;
+						try {
+							list = await apiGetConversations();
+						} catch (e) {
+							// 接口不可用：退回旧行为，直接读本地历史
+							conversations = [];
+							renderConversations();
+							loadHistory();
+							return;
+						}
+						conversations = list;
+						if (!conversations.length) {
+							// 第一次用（或者从没有对话表的旧版升级上来）：用现有 threadId 建一条
+							var id = threadId || newThreadId();
+							threadId = id;
+							try {
+								localStorage.setItem(THREAD_KEY, id);
+							} catch (e) {
+								/* 忽略 */
+							}
+							var now = Date.now();
+							conversations = [{ id: id, title: '新对话', createdAt: now, updatedAt: now }];
+							renderConversations();
+							try {
+								var created = await createConversationApi(id);
+								if (created) {
+									updateConvLocal(created);
+									renderConversations();
+								}
+							} catch (e) {
+								/* 发消息时服务端会补建 */
+							}
+							await loadConversationIntoUI(id, true);
+						} else {
+							var saved = threadId;
+							var active = conversations.find(function (c) {
+								return c.id === saved;
+							});
+							var fromSaved = !!active;
+							if (!active) {
+								conversations.sort(function (a, b) {
+									return (b.updatedAt || 0) - (a.updatedAt || 0);
+								});
+								active = conversations[0];
+							}
+							threadId = active.id;
+							try {
+								localStorage.setItem(THREAD_KEY, threadId);
+							} catch (e) {
+								/* 忽略 */
+							}
+							renderConversations();
+							await loadConversationIntoUI(threadId, fromSaved);
 						}
 					}
 
@@ -710,13 +1199,28 @@ import { SITE_TITLE } from '../consts';
 						'正在连接模型服务…',
 					];
 					var THINK_SLOW = '模型还在思考，稍等一下…';
+					var TOOL_LABELS = {
+						search_knowledge: '检索博客知识库',
+						read_article: '读取文章全文',
+						list_articles: '浏览文章列表',
+					};
 					var thinkTimer = null;
 					var thinkBox = null;
 					var thinkStart = 0;
+					// 工具调用期间覆盖轮换文案，让用户看到 Agent 正在做什么
+					var thinkVerbOverride = '';
 					// 已经收到的思维链字数。推理模型的「思考中」能持续几十秒，
 					// 光看秒表在走，用户分不清是真在动还是卡死了；把字数摆出来，
 					// 等待就是可读的。由 SSE 循环每收到一个推理帧赋值。
 					var thinkChars = 0;
+
+					function setThinkVerb(text) {
+						thinkVerbOverride = text || '';
+					}
+
+					function toolLabel(name) {
+						return (TOOL_LABELS && TOOL_LABELS[name]) || name || '工具';
+					}
 
 					// 首字之前的等待状态。只在还没吐出任何内容时出现，
 					// 第一个 delta 一到就撤掉（见 send 里那行 stopThink）。
@@ -753,7 +1257,8 @@ import { SITE_TITLE } from '../consts';
 						var paint = function () {
 							var ms = Date.now() - thinkStart;
 							verb.textContent =
-								ms > 8000 ? THINK_SLOW : THINK_VERBS[Math.floor(ms / 1800) % THINK_VERBS.length];
+								thinkVerbOverride ||
+								(ms > 8000 ? THINK_SLOW : THINK_VERBS[Math.floor(ms / 1800) % THINK_VERBS.length]);
 							// 有思维链就带上前缀。空串时不要留一个孤零零的「 · 」，
 							// 所以整段（含分隔符）一起进条件。
 							secs.textContent =
@@ -772,6 +1277,7 @@ import { SITE_TITLE } from '../consts';
 							thinkBox.remove();
 							thinkBox = null;
 						}
+						thinkVerbOverride = '';
 					}
 
 					// 从发出请求到现在过了多少秒。思考行的秒表读它，回答收尾时
@@ -976,6 +1482,29 @@ import { SITE_TITLE } from '../consts';
 							scrollDown(true);
 						}
 
+						// 侧边栏：确保当前对话在列表里；第一条消息发出时先乐观显示自动标题
+						var curConv = null;
+						for (var ci = 0; ci < conversations.length; ci++) {
+							if (conversations[ci].id === threadId) {
+								curConv = conversations[ci];
+								break;
+							}
+						}
+						if (!curConv) {
+							curConv = {
+								id: threadId,
+								title: '新对话',
+								createdAt: Date.now(),
+								updatedAt: Date.now(),
+							};
+							conversations.unshift(curConv);
+						}
+						if (!opts.reuseLastUser && (!curConv.title || curConv.title === '新对话')) {
+							curConv.title = deriveTitleClient(text);
+						}
+						curConv.updatedAt = Date.now();
+						renderConversations();
+
 						var bubble = addBubble('assistant', '');
 						var aiEl = bubble.el;
 						var acc = '';
@@ -987,7 +1516,13 @@ import { SITE_TITLE } from '../consts';
 							var res = await fetch('/api/chat', {
 								method: 'POST',
 								headers: { 'Content-Type': 'application/json' },
-								body: JSON.stringify({ messages: windowed(), userKey: savedKey() }),
+								body: JSON.stringify({
+								message: text || '',
+								threadId: threadId,
+								visitorId: visitorId,
+								userKey: savedKey(),
+								regenerate: !!opts.reuseLastUser,
+							}),
 								signal: controller.signal,
 							});
 
@@ -1049,6 +1584,15 @@ import { SITE_TITLE } from '../consts';
 										// 后端空闲看门狗发的收尾帧（见 src/server/chat.ts）。
 										// 抛出去走 catch：这样「模型超时」和「自己网断了」能分开报。
 										if (j.error) throw new Error(j.error);
+										// Agent 工具调用事件：更新等待框的文案（不产生正文）
+										if (j.type === 'tool_start') {
+											setThinkVerb('正在调用工具：' + toolLabel(j.name) + '…');
+											continue;
+										}
+										if (j.type === 'tool_end') {
+											setThinkVerb('工具返回，正在整理回答…');
+											continue;
+										}
 										var choice = j.choices && j.choices[0];
 										if (!choice) continue;
 										if (choice.finish_reason) finish = choice.finish_reason;
@@ -1143,6 +1687,8 @@ import { SITE_TITLE } from '../consts';
 							controller = null;
 							setBusy(false);
 							input.focus();
+							// 服务端在保存本轮消息时会更新对话标题 / updated_at，拉一次列表同步
+							refreshConversations();
 						}
 					}
 
@@ -1177,17 +1723,24 @@ import { SITE_TITLE } from '../consts';
 					});
 
 					document.getElementById('chat-clear').addEventListener('click', function () {
-						// 正在生成时先掐掉：否则那个气泡已经被 remove 了，
-						// 读循环还在往一个脱离文档的节点上渲染，白白烧 token。
-						if (sending) stop();
-						history = [];
-						saveHistory();
-						log.querySelectorAll('.chat-msg').forEach(function (n) {
-							n.remove();
-						});
-						empty.removeAttribute('hidden');
-						setNote('');
+						// 清空当前视图 = 开一段新会话；旧对话留在侧边栏里随时切回
+						newConversation();
 					});
+
+					var newConvBtn = document.getElementById('chat-new');
+					if (newConvBtn) {
+						newConvBtn.addEventListener('click', function () {
+							newConversation();
+						});
+					}
+
+					var pluginsBtn = document.getElementById('chat-plugins');
+					if (pluginsBtn) {
+						pluginsBtn.addEventListener('click', function () {
+							setNote('插件功能暂未开放');
+							announce('插件功能暂未开放');
+						});
+					}
 
 					keyBtn.addEventListener('click', openKeyPanel);
 					document.getElementById('chat-keyclose').addEventListener('click', closeKeyPanel);
@@ -1268,13 +1821,14 @@ import { SITE_TITLE } from '../consts';
 						input.style.height = Math.min(input.scrollHeight, 140) + 'px';
 					});
 
-					loadHistory();
+					initConversations();
 					refreshKeyState();
 					input.focus();
 					scrollDown();
 				})();
 			</script>
-		</main>
+			</main>
+		</div>
 	</body>
 </html>
 
@@ -1307,8 +1861,17 @@ import { SITE_TITLE } from '../consts';
 	   不归零的话消息区会一直往下长，把输入框顶出屏幕而不是自己滚动。
 	   这里也压过 global.css 里那条 main{width:960px;margin:2em auto;padding:0 0 2em}
 	   ——scoped 选择器带 [data-astro-cid-*]，特指度比裸 main 高。 */
+	/* Header 下面整块：左侧对话侧边栏 + 右侧聊天主区 */
+	.chat-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		width: 100%;
+	}
+
 	main.chat-main {
 		flex: 1;
+		min-width: 0;
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
@@ -1316,6 +1879,159 @@ import { SITE_TITLE } from '../consts';
 		max-width: none;
 		margin: 0;
 		padding: 0;
+	}
+
+	/* —— 左侧边栏（仿 DeepSeek 布局：品牌 / 新对话 / 插件 / 对话列表） —— */
+	.chat-side {
+		width: 260px;
+		flex: 0 0 260px;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.85em;
+		padding: 1em 0.8em 0.8em;
+		border-right: 1px solid var(--border-soft);
+		background: linear-gradient(180deg, rgba(29, 33, 38, 0.94), rgba(24, 27, 31, 0.98));
+		overflow: hidden;
+	}
+	.side-brand {
+		display: flex;
+		align-items: center;
+		gap: 0.45em;
+		padding: 0.1em 0.3em 0.35em;
+		min-width: 0;
+	}
+	.side-brand-logo {
+		color: var(--accent);
+		font-family: var(--mono);
+		font-weight: 700;
+		font-size: 1.05rem;
+		letter-spacing: -0.04em;
+	}
+	.side-brand-name {
+		color: rgb(var(--gray-dark));
+		font-weight: 700;
+		font-size: 1rem;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.side-badge {
+		margin-left: auto;
+		font-family: var(--mono);
+		font-size: 0.56rem;
+		letter-spacing: 0.08em;
+		color: var(--accent);
+		border: 1px solid var(--accent-border);
+		border-radius: 4px;
+		padding: 0.18em 0.4em;
+		flex-shrink: 0;
+	}
+	.side-new {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5em;
+		width: 100%;
+		padding: 0.68em 0.8em;
+		border-radius: 12px;
+		border: 1px solid var(--border);
+		background: rgba(255, 255, 255, 0.02);
+		color: rgb(var(--gray-dark));
+		font: inherit;
+		font-size: 0.88rem;
+		font-weight: 600;
+		cursor: pointer;
+		transition:
+			color var(--duration-fast) ease,
+			border-color var(--duration-fast) ease,
+			background var(--duration-fast) ease;
+	}
+	.side-new:hover {
+		color: var(--accent-hover);
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+	}
+	.side-new svg,
+	.side-item svg {
+		width: 17px;
+		height: 17px;
+		flex-shrink: 0;
+	}
+	.side-nav {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2em;
+	}
+	.side-item {
+		display: flex;
+		align-items: center;
+		gap: 0.65em;
+		width: 100%;
+		padding: 0.55em 0.65em;
+		border: none;
+		border-radius: 8px;
+		background: transparent;
+		color: rgb(var(--gray));
+		font: inherit;
+		font-size: 0.86rem;
+		text-align: left;
+		cursor: pointer;
+		transition:
+			color var(--duration-fast) ease,
+			background var(--duration-fast) ease;
+	}
+	.side-item:hover {
+		color: rgb(var(--gray-dark));
+		background: rgba(255, 255, 255, 0.05);
+	}
+	.side-section {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35em;
+		margin-top: 0.25em;
+		padding-top: 0.75em;
+		border-top: 1px solid var(--border-soft);
+	}
+	.side-section-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 0.35em;
+	}
+	.side-section-title {
+		font-family: var(--mono);
+		font-size: 0.68rem;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+		color: rgb(var(--gray));
+		opacity: 0.75;
+	}
+	.side-count {
+		font-family: var(--mono);
+		font-size: 0.64rem;
+		color: rgb(var(--gray));
+		opacity: 0.6;
+	}
+	.chat-conv-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2em;
+		scrollbar-width: thin;
+	}
+	.chat-conv-empty {
+		margin: 0.5em 0.4em;
+		color: rgb(var(--gray));
+		opacity: 0.55;
+		font-size: 0.8rem;
 	}
 
 	/* —— 顶栏：终端标题栏去掉后就剩这两个控件 —— */
@@ -1666,6 +2382,63 @@ import { SITE_TITLE } from '../consts';
 	.kp-acts .kp-primary:hover {
 		background: var(--accent);
 		color: var(--bg);
+	}
+
+	@media (max-width: 820px) {
+		/* 窄屏：侧边栏收成顶部一条（新对话 / 插件 / 横向滚动的对话芯片），不占整列 */
+		.chat-body {
+			flex-direction: column;
+		}
+		.chat-side {
+			width: 100%;
+			flex: 0 0 auto;
+			flex-direction: row;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 0.4em;
+			padding: 0.5em 0.85em;
+			border-right: none;
+			border-bottom: 1px solid var(--border-soft);
+			overflow: visible;
+		}
+		.side-brand {
+			display: none;
+		}
+		.side-new {
+			width: auto;
+			padding: 0.42em 0.75em;
+			border-radius: 9px;
+			font-size: 0.82rem;
+		}
+		.side-nav {
+			flex-direction: row;
+		}
+		.side-item {
+			width: auto;
+			padding: 0.42em 0.55em;
+			font-size: 0.82rem;
+		}
+		.side-section {
+			flex-basis: 100%;
+			flex-direction: row;
+			align-items: center;
+			margin-top: 0;
+			padding-top: 0;
+			border-top: none;
+			overflow: hidden;
+		}
+		.side-section-head {
+			display: none;
+		}
+		.chat-conv-list {
+			flex-direction: row;
+			overflow-x: auto;
+			overflow-y: hidden;
+			gap: 0.35em;
+		}
+		.chat-conv-empty {
+			display: none;
+		}
 	}
 
 	@media (max-width: 720px) {
@@ -2022,5 +2795,116 @@ import { SITE_TITLE } from '../consts';
 		font-size: 11px;
 		color: rgb(var(--gray));
 		opacity: 0.75;
+	}
+
+	/* ---------- 侧边栏对话列表（JS createElement 建的节点，必须走全局样式） ---------- */
+	.chat-page .chat-conv-item {
+		position: relative;
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		border-radius: 9px;
+		transition: background var(--duration-fast) ease;
+	}
+	.chat-page .chat-conv-item:hover {
+		background: rgba(255, 255, 255, 0.045);
+	}
+	.chat-page .chat-conv-item.is-active {
+		background: var(--accent-soft);
+		box-shadow: inset 0 0 0 1px var(--accent-border);
+	}
+	.chat-page .chat-conv-open {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		padding: 0.55em 0.65em;
+		border: none;
+		border-radius: 9px;
+		background: none;
+		color: rgb(var(--gray-dark));
+		font: inherit;
+		font-size: 0.83rem;
+		text-align: left;
+		cursor: pointer;
+	}
+	.chat-page .chat-conv-item.is-active .chat-conv-open {
+		color: var(--accent-hover);
+	}
+	.chat-page .chat-conv-title {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.chat-page .chat-conv-time {
+		flex-shrink: 0;
+		font-family: var(--mono);
+		font-size: 0.62rem;
+		color: rgb(var(--gray));
+		opacity: 0.65;
+	}
+	.chat-page .chat-conv-rename {
+		flex-shrink: 0;
+		opacity: 0;
+		width: 26px;
+		height: 26px;
+		margin-right: 4px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: rgb(var(--gray));
+		cursor: pointer;
+		font-size: 0.8rem;
+		line-height: 1;
+		transition:
+			opacity var(--duration-fast) ease,
+			background var(--duration-fast) ease,
+			color var(--duration-fast) ease;
+	}
+	.chat-page .chat-conv-item:hover .chat-conv-rename,
+	.chat-page .chat-conv-item.is-active .chat-conv-rename,
+	.chat-page .chat-conv-rename:focus-visible {
+		opacity: 1;
+	}
+	.chat-page .chat-conv-rename:hover {
+		background: rgba(255, 255, 255, 0.08);
+		color: var(--accent);
+	}
+	.chat-page .chat-conv-item.is-editing {
+		background: rgba(255, 255, 255, 0.04);
+	}
+	.chat-page .chat-conv-input {
+		flex: 1;
+		min-width: 0;
+		margin: 2px 4px;
+		padding: 0.45em 0.6em;
+		border-radius: 7px;
+		border: 1px solid var(--accent-border);
+		background: var(--bg);
+		color: rgb(var(--gray-dark));
+		font: inherit;
+		font-size: 0.83rem;
+		outline: none;
+	}
+	@media (max-width: 820px) {
+		.chat-page .chat-conv-item {
+			flex: 0 0 auto;
+			max-width: 11rem;
+		}
+		.chat-page .chat-conv-rename {
+			opacity: 0.75;
+		}
+		.chat-page .chat-conv-time {
+			display: none;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chat-page .chat-conv-item,
+		.chat-page .chat-conv-rename {
+			transition: none;
+		}
 	}
 </style>

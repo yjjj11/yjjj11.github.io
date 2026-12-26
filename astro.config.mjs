@@ -41,6 +41,12 @@ const chatApiIntegration = {
 	hooks: {
 		'astro:config:setup': ({ injectRoute }) => {
 			injectRoute({ pattern: '/api/chat', entrypoint: './src/server/chat.ts' });
+			// 侧边栏：对话列表（列 / 新建 / 重命名）与历史消息回显
+			injectRoute({
+				pattern: '/api/chat/conversations',
+				entrypoint: './src/server/chat-conversations.ts',
+			});
+			injectRoute({ pattern: '/api/chat/history', entrypoint: './src/server/chat-history.ts' });
 		},
 	},
 };
@@ -173,6 +179,14 @@ export default defineConfig({
 	// 静默收录，等发现时已经错了很久。
 	site: process.env.SITE_URL || 'http://localhost:3000',
 	adapter: node({ mode: 'standalone' }),
+	// @huggingface/transformers 会加载 onnxruntime-node 的原生 .node 绑定，
+	// 交给 Vite 打包会处理不了这些原生二进制；让 SSR 直接运行时从 node_modules 解析。
+	// （node_modules 在线上 `npm ci` 后一直存在，deploy 配方本就依赖它。）
+	vite: {
+		ssr: {
+			external: ['@huggingface/transformers', 'onnxruntime-node', '@huggingface/tokenizers', 'sharp'],
+		},
+	},
 	// 这里以前有一个 `vite.define.__CONTENT_EDIT__`，把「这是不是编辑构建」做成构建期字面量
 	// 替换进所有产物。合并之后这个问题不存在了：没有第二种构建，也就没有「构建时是 A、
 	// 运行时是 B」的可能。编辑器按钮现在的判据是 **Astro.locals.admin**（每个请求解析一次），

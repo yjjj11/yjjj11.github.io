@@ -92,10 +92,11 @@ npm run build && npm run test
 | --- | --- | --- |
 | `scripts/test-auth.mjs` | 起真服务 + 临时 DATA_DIR，验登录、写接口鉴权、/admin/ 页面、题库接口（读公开 / 写要登录）、按学科分层的 facets、锁定 | 143 |
 | `scripts/test-quiz-page.mjs` | 拿 `dist/client/quiz/index.html` 喂 jsdom，真的去点按钮 | 254 |
+| `scripts/test-chat-page.mjs` | 拿 `dist/client/chat/index.html` 喂 jsdom，桩掉 `/api/chat` 与侧边栏接口，验请求协议、Agent 工具事件、`threadId`、重新生成、侧边栏新对话 / 切换 / 重命名 / 插件按钮 | 35 |
 
-**这两条都不覆盖聊天页。** 那 163 项断言确实还是空的——上面那条硬约束目前靠人肉遵守。
-聊天页的流式渲染 / 消毒 / 停止 / 重生成全在内联脚本里，要重建的话照 `test-quiz-page.mjs`
-的路子（喂产物给 jsdom、桩掉 fetch、真的派发事件）就能跑起来，别再放 /tmp。
+聊天页的内联脚本现在有一张基础回归网（`test-chat-page.mjs`），但原来那 163 项细粒度断言
+（流式节流、消毒、停止等）没有重建；改聊天页四个类名抓手（`chat-msg` / `chat-msg--user` /
+`chat-msg--ai` / `is-streaming`）前仍要手写检查。
 
 两条纪律，改测试之前先读：
 
@@ -108,6 +109,57 @@ npm run build && npm run test
 断言页面内容时用 `id="x"` / `class="x"` 这种**带引号**的写法，别用裸的 `x`：
 scoped `<style>` 每次都会输出（里面有 `.admin-list {`），`<script is:inline>` 也在条件块外面，
 裸字符串会出现**假绿**——元素根本没渲染，断言照样通过。
+
+## 聊天 / Agent（LangGraph + RAG + 记忆）
+
+2026-12 重构：`/api/chat` 不再是「把 messages 原样转发给 DeepSeek」，而是
+**LangGraph ReAct Agent**，带服务端记忆、工具调用和 RAG。
+
+- **依赖**：`@langchain/core` / `@langchain/deepseek` / `@langchain/langgraph`（用
+  `prebuilt` 的 `createReactAgent`）/ `@langchain/textsplitters` / `zod` /
+  `@huggingface/transformers`（本地 ONNX 嵌入，无需额外 key）。
+- **文件**：
+  - `src/server/chat.ts`：鉴权、每日额度、SSE 协议转换、超时看门狗（请求头结构没变，
+    新增 `X-Chat-Thread`；每帧仍是 OpenAI 形状的 `choices[0].delta.content` /
+    `reasoning_content`，另加 `{type:'tool_start'|'tool_end', name}` 事件帧）。
+  - `src/server/agent.ts`：系统提示词、`runAgent()`（`streamEvents v2` 消费流式 chunk，
+    同时把思维链和正文分开）、预热。
+  - `src/server/agent-tools.ts`：三个工具 —— `search_knowledge`（RAG 检索）、
+    `read_article`（读全文）、`list_articles`（列清单）。
+  - `src/server/rag-store.ts` + `rag-embeddings.ts`：**向量库是 SQLite**
+    `data/rag.db`（`node:sqlite`，暴力余弦相似度；语料只有几百块，毫秒级），
+    套了 LangChain `VectorStore` / `Embeddings` 适配。**嵌入模型选
+    `Xenova/bge-small-zh-v1.5`（q8，512 维）**，查询侧带 BGE 中文检索指令前缀。
+  - `src/server/agent-memory.ts`：`data/agent.db` 里两张表——**对话表 `conversations`**
+    （`id` / `visitor_id` / `title` / `title_auto` / `created_at` / `updated_at`）和
+    **历史记录表 `chat_messages`**（`conversation_id` / `role` / `content` / `created_at`）。
+    老库的 `thread_id` 列会在 `init()` 里自动重命名成 `conversation_id` 并回填 conversations。
+    每次取最近 `AGENT_MEMORY_MESSAGES`（默认 20）条「用户 + 最终回答」，不存工具中间消息和思维链。
+  - `src/server/chat-conversations.ts`（`GET/POST/PATCH /api/chat/conversations`）与
+    `src/server/chat-history.ts`（`GET /api/chat/history`）：侧边栏对话列表的新建 / 列表 /
+    重命名 / 按对话回显历史。用浏览器本地匿名 `visitorId`（localStorage `zyjs-chat-visitor`）
+    隔离访客的对话；标题由第一条用户消息自动生成（24 字截断），手动重命名后 `title_auto=0` 不再自动改。
+- **请求协议**：前端只发 `{ message, threadId, visitorId, userKey, regenerate }`，`threadId`
+  就是对话表里的 `conversations.id`，存在浏览器 localStorage（`zyjs-chat-thread`）。
+  侧边栏「新对话」/ 顶部「清空」都会换一个新对话 id（旧对话留在列表里）；
+  `regenerate: true` 时服务端删掉该对话最后一条 assistant 消息、复用最后一条用户提问。
+  兼容旧客户端：带 `messages` 数组时取最后一条 user 消息。
+- **RAG 同步**：只读 `src/content/**`，绝不写。每次检索前按
+  `(size, mtime, sha1)` 增量检查 34 篇内容，改过的文件重新分块（先按 `##`/`###` 切小节，
+  再用 `RecursiveCharacterTextSplitter` 切长块）并嵌入；删掉的文件清掉对应块。
+  `data/rag.db` / `data/agent.db` 和 `data/quiz.db` 一样不在 git 里。
+- **模型缓存**在 `data/models/<模型 id>/`（不在 `node_modules`，`npm ci` 会清掉它）。
+  首次启动会下载模型；本机访问 huggingface.co 需要代理时，先把文件下载到
+  `data/models/Xenova/bge-small-zh-v1.5/`（`config.json` / `tokenizer.json` /
+  `tokenizer_config.json` / `special_tokens_map.json` / `vocab.txt` /
+  `onnx/model_quantized.onnx`）。预热在路由模块加载时触发，**`DATA_DIR` 被设成临时目录时
+  跳过**（测试不下载模型、不碰真 data）。首次构建索引实测约 4 秒。
+- **`.npmrc` 的 `onnxruntime_node_install=skip`**：`onnxruntime-node` 的 postinstall 在
+  linux/x64 会去 NuGet 下 CUDA 12 二进制（我们只用 CPU，包内已带 `libonnxruntime.so`），
+  网络不通时会让 `npm install` / `npm ci` 整个失败。npm 会对这个自定义键打一行
+  `Unknown project config` 警告，是预期的。
+- `astro.config.mjs` 的 `vite.ssr.external` 把 `@huggingface/transformers` /
+  `onnxruntime-node` 等原生依赖留给运行时从 `node_modules` 解析，不要删。
 
 ## 题库 / 刷题页
 

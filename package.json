@@ -12,7 +12,7 @@
     "preview": "astro preview",
     "astro": "astro",
     "admin": "node scripts/admin.mjs",
-    "test": "node scripts/test-auth.mjs && node scripts/test-quiz-page.mjs"
+    "test": "node scripts/test-auth.mjs && node scripts/test-quiz-page.mjs && node scripts/test-chat-page.mjs"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.4",
@@ -21,10 +21,16 @@
     "@astrojs/rss": "^4.0.19",
     "@astrojs/sitemap": "^3.7.3",
     "@astrojs/vue": "^7.0.3",
+    "@huggingface/transformers": "^4.3.2",
+    "@langchain/core": "^1.5.7",
+    "@langchain/deepseek": "^1.1.32",
+    "@langchain/langgraph": "^1.8.2",
+    "@langchain/textsplitters": "^1.0.2",
     "astro": "^7.2.9",
     "marked": "18.0.14",
     "sharp": "^0.35.0",
-    "vue": "^3.5.43"
+    "vue": "^3.5.43",
+    "zod": "^4.6.7"
   },
   "allowScripts": {
     "esbuild": true
